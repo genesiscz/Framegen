@@ -2,12 +2,23 @@
 const $ = (id) => document.getElementById(id);
 
 let tabId = null;
+let tabUrl = '';
+let unreachable = '';
 
+// No answer from a web page means the page has no Framegen script from this extension: it was open before the
+// extension was loaded, reloaded or updated (the old script stays, cut off). A browser page never gets one.
 async function askStatus() {
   if (tabId == null) return null;
   try {
-    return await chrome.tabs.sendMessage(tabId, { type: 'fcStatus' });
-  } catch { return null; }
+    const s = await chrome.tabs.sendMessage(tabId, { type: 'fcStatus' });
+    unreachable = '';
+    return s || null;
+  } catch {
+    unreachable = /^(https?|file):/.test(tabUrl)
+      ? 'Framegen is not running in this tab. Reload the tab: it was open before Framegen was loaded, reloaded or updated.'
+      : 'Framegen does not run on this page (browser pages and the extension store).';
+    return null;
+  }
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -63,9 +74,64 @@ function renderBuild(s) {
   }
 }
 
+const RATES = { auto: 'Auto', hz: 'Match display', target: 'Custom' };
+const rateName = (c) => c.factor === 'target' ? `Custom ${c.targetFps} fps` : RATES[c.factor] || `Fixed ×${c.factor}`;
+const onOff = (b) => b ? 'on' : 'off';
+
+// The settings the tab runs with, as name and value rows.
+function renderCfg(c) {
+  const el = $('cfg');
+  el.textContent = '';
+  if (!c) return;
+  const rows = [
+    ['Frame generation', onOff(c.fg)],
+    ['Output rate', rateName(c)],
+    ['FPS limit', c.fpsLimit ? c.fpsLimit + ' fps' : 'none'],
+    ['Limit to display', onOff(c.limitToDisplay)],
+    ['Quality', c.res + 'p'],
+    ['Max output', c.maxRes + 'p'],
+    ['Upscale', onOff(c.sr)],
+    ['Anime cadence', onOff(c.cadenceSmoothing)],
+    ['Auto-start', onOff(c.autoStart)],
+    ['HDR', c.hdr ? `on, peak ${c.hdrPeak}x` : 'off'],
+    ['Picture', c.pictureMode + (c.sharpness ? `, sharpness ${c.sharpness}` : '')],
+  ];
+  for (const [name, value] of rows) {
+    const k = document.createElement('span'); k.textContent = name;
+    const v = document.createElement('b'); v.textContent = value;
+    el.append(k, v);
+  }
+}
+
+async function renderError() {
+  const { fcLastError: e } = await chrome.storage.local.get('fcLastError').catch(() => ({}));
+  const el = $('err');
+  el.textContent = '';
+  if (!e) return;
+  const head = document.createElement('div');
+  head.className = 'err-head';
+  head.textContent = `Last start error · ${stamp(Date.parse(e.at))} · ${e.page} · v${e.version}`;
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.textContent = 'Clear';
+  clear.onclick = async () => { await chrome.storage.local.remove('fcLastError'); renderError(); };
+  head.append(clear);
+  const msg = document.createElement('div');
+  msg.textContent = e.message + (e.video ? ` (video ${e.video[0]}×${e.video[1]}, ready state ${e.video[2]})` : '');
+  el.append(head, msg);
+}
+
 function render(s) {
   const dot = $('dot'), state = $('state'), stat = $('stat'), sys = $('sys');
   renderBuild(s);
+  $('reach').textContent = s ? '' : unreachable;
+  const toggle = $('toggle');
+  toggle.hidden = !s || !(s.running || s.hasVideo);
+  toggle.textContent = s?.running ? 'Stop Framegen' : 'Start Framegen';
+  $('warn').textContent = s?.warning || '';
+  renderCfg(s?.cfg);
+  $('lines').textContent = s?.lines ? s.lines.join('\n') : '';
+  $('more').hidden = !s?.lines;
   if (!s) {
     dot.classList.remove('on');
     state.textContent = 'Off';
@@ -81,12 +147,16 @@ function render(s) {
   stat.textContent = s.running
     ? `Output   ${s.fps} fps · ×${s.factor}\n`
       + `Rate     ${s.rateState}\n`
-      + `Render   ${s.midMs} ms at ${s.res}p · ${s.drops} dropped\n`
+      + `Source   ${s.video ? `${s.video.width}×${s.video.height}` : '-'} at ${s.sourceHz ? s.sourceHz.toFixed(2) : '?'} fps\n`
+      + `Display  ${s.displayHz ? s.displayHz + ' Hz' : 'measuring'} · ${s.presentationMode}\n`
+      + `Render   pair ${s.pairMs} + mid ${s.midMs} ms at ${s.res}p\n`
+      + `Present  ${s.presentMs ?? '-'} ms · delay ${s.delayMs ?? '-'} ms\n`
+      + `Dropped  ${s.drops}\n`
       + `Engine   ${s.engine || '-'}`
-    : (s.blocked || '');
+    : (s.blocked || (s.hasVideo ? 'Off in this tab. Start it here or with FG on the video.' : 'No video in this tab.'));
   sys.textContent = `GPU: ${s.gpu || '-'}${s.f16 ? '' : ' · no half-float support'}`
     + (s.integrated ? '\nIntegrated GPU in use. Assign the browser to the discrete one: Windows Settings → Display → Graphics.' : '');
-  sys.className = s.integrated ? 'warn' : '';
+  sys.className = s.integrated ? 'card warn' : 'card';
 }
 
 const showTab = (help) => {
@@ -97,6 +167,13 @@ const showTab = (help) => {
 };
 $('tabStatus').onclick = () => showTab(false);
 $('tabHelp').onclick = () => showTab(true);
+$('toggle').onclick = async () => {
+  if (tabId == null) return;
+  $('toggle').disabled = true;
+  try { await chrome.tabs.sendMessage(tabId, { type: 'fcToggle' }); } catch { /* the tab went away */ }
+  $('toggle').disabled = false;
+  render(await askStatus());
+};
 $('fullSettings').onclick = async () => {
   try {
     await chrome.runtime.openOptionsPage();
@@ -105,8 +182,12 @@ $('fullSettings').onclick = async () => {
 };
 
 (async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  // ?tab=<id> opens the popup for another tab (in a tab of its own, for testing)
+  const forced = Number(new URLSearchParams(location.search).get('tab'));
+  const [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;
+  tabUrl = tab?.url || '';
+  renderError();
   $('ver').textContent = 'v' + chrome.runtime.getManifest().version;
   await readBuild().catch(() => {});
   const first = await askStatus();

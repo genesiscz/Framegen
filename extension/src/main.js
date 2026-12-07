@@ -338,8 +338,15 @@ export async function boot() {
         const respond = async () => {
           // the fork's popup (not upstream's): the player's full status, the version and when this tab loaded its code
           const hasAdapter = await player.probeAdapter();
+          const r = player.report();
+          let lines = null;
+          try { lines = player.statusLines(); } catch (e) { log('status lines', e); }
           try {
-            sendResponse({ version: VERSION, loadedAt: LOADED_AT, hasVideo: !!v, hasAdapter, ...player.status() });
+            sendResponse({ version: VERSION, loadedAt: LOADED_AT, hasVideo: !!v, hasAdapter, ...player.status(),
+              cfg: settings.cfg, warning: player.warningText(r), lines,
+              video: v ? { width: v.videoWidth, height: v.videoHeight } : null,
+              sourceHz: r?.source_hz || null, displayHz: r?.display?.measured ? r.display.display_hz : null,
+              presentMs: r ? +r.present_cost_ms.toFixed(1) : null, delayMs: r ? Math.round(r.delay_ms) : null });
           } catch { /* popup closed */ }
         };
         if (player.isRunning()) respond();
