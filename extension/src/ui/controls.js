@@ -652,6 +652,10 @@ export class Controls {
         <input class="fc-sw" type="checkbox" id="fcWatermark"></label>
       <label class="fc-row"><span><span data-i18n="warnings">Warnings</span><small data-i18n="warnings_short_hint">Show non-critical notices over video</small></span>
         <input class="fc-sw" type="checkbox" id="fcWarnings"></label>
+      <label class="fc-row"><span><span data-i18n="compare">Compare</span><small data-i18n="compare_hint">Split view: the original on the left, the processed picture on the right.</small></span>
+        <input class="fc-sw" type="checkbox" id="fcCompare"></label>
+      <label class="fc-row"><span><span data-i18n="debug">Debug overlay</span><small data-i18n="debug_hint">A border around the processed area and detailed runtime numbers.</small></span>
+        <input class="fc-sw" type="checkbox" id="fcDebug"></label>
       <pre class="fc-status" id="fcStatus" lang="en"></pre>
       <button class="fc-open-settings" id="fcOpenSettings" type="button">
         <span data-i18n="advanced_settings">Advanced settings</span>
@@ -737,6 +741,8 @@ export class Controls {
     q('#fcShowFps').onchange = e => set({ showFps: e.currentTarget.checked });
     q('#fcWatermark').onchange = e => set({ showWatermark: e.currentTarget.checked });
     q('#fcWarnings').onchange = e => set({ showWarnings: e.currentTarget.checked });
+    q('#fcCompare').onchange = e => set({ compare: e.currentTarget.checked });
+    q('#fcDebug').onchange = e => set({ debug: e.currentTarget.checked });
     q('#fcRes').onchange = e => set({ res: Number(e.currentTarget.value) });
     q('#fcMaxRes').onchange = e => set({ maxRes: Number(e.currentTarget.value) });
   }
@@ -767,6 +773,8 @@ export class Controls {
     panel.querySelector('#fcShowFps').checked = cfg.showFps;
     panel.querySelector('#fcWatermark').checked = cfg.showWatermark;
     panel.querySelector('#fcWarnings').checked = cfg.showWarnings;
+    panel.querySelector('#fcCompare').checked = cfg.compare;
+    panel.querySelector('#fcDebug').checked = cfg.debug;
     const hdr = panel.querySelector('#fcHDR');
     hdr.checked = cfg.hdr;
     if (!this.host.hdrSupported()) { hdr.disabled = true; hdr.style.opacity = '.35'; }
