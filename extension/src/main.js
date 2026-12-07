@@ -336,10 +336,10 @@ export async function boot() {
       if (msg?.type === 'fcStatus') {
         const v = player.video || biggestVideo();
         const respond = async () => {
+          // the fork's popup (not upstream's): the player's full status, the version and when this tab loaded its code
           const hasAdapter = await player.probeAdapter();
-          const { gpu, integrated } = player.sys;
           try {
-            sendResponse({ hasAdapter, gpu, integrated, blocked: !!player.blocked, version: VERSION, loadedAt: LOADED_AT });
+            sendResponse({ version: VERSION, loadedAt: LOADED_AT, hasVideo: !!v, hasAdapter, ...player.status() });
           } catch { /* popup closed */ }
         };
         if (player.isRunning()) respond();
