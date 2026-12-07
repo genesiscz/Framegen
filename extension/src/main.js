@@ -78,7 +78,11 @@ export async function boot() {
   });
 
   // ---------- the UI tick (15 Hz from the player's display loop) ----------
+  // After the extension is reloaded or updated, this script keeps playing but is cut off from it: changes in the
+  // settings page and the toolbar popup no longer reach it. Say so on the video, in place of the warnings (fork only).
+  let cutOff = false;
   function uiTick(now, rect) {
+    if (!cutOff && !chrome.runtime?.id) { cutOff = true; log('the extension was reloaded or updated: this tab runs cut-off code'); }
     const cfg = settings.cfg;
     const video = player.video;
     if (!controls) return;
@@ -89,7 +93,7 @@ export async function boot() {
     }
     bar.update();
     notices.layout(rect, { hud: cfg.showFps || player.isPreparing, watermark: cfg.showWatermark });
-    notices.warn(player.warningText(player.report()), now, rect, cfg.showWarnings);
+    notices.warn(cutOff ? t('reload_updated') : player.warningText(player.report()), now, rect, cfg.showWarnings || cutOff);
     if (controls.isVisible()) controls.place(rect, video);
     split.layout(rect, cfg.compare);
   }
