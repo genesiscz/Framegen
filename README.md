@@ -39,16 +39,18 @@ on every display tick. A generated frame costs about a millisecond on a mid-rang
 
 ## Install
 
-**[Add to Chrome from the Web Store](https://chromewebstore.google.com/detail/framegen-frame-interpolat/hpdpcjakhclhljfdkpjolonjlopbdhfk)**.
+- **[Add to Chrome from the Web Store](https://chromewebstore.google.com/detail/framegen-frame-interpolat/hpdpcjakhclhljfdkpjolonjlopbdhfk)** (Chrome and Edge).
+- **[Add to Firefox from Firefox Add-ons](https://addons.mozilla.org/firefox/addon/framegen-frame-interpolation/)**.
 
-Download the archive for your browser from the [latest release](https://github.com/MONZikWasTaken/Framegen/releases/latest).
+To install by hand instead, download the archive for your browser from the
+[latest release](https://github.com/MONZikWasTaken/Framegen/releases/latest).
 
 - **Chrome and Edge** — extract `framegen-chrome.zip` to a folder. Open `chrome://extensions` or `edge://extensions`,
   enable **Developer mode**, click **Load unpacked**, and select the folder containing `manifest.json`.
 - **Firefox** — open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select
   `framegen-firefox.zip`.
 
-Requirements: **Chrome or Edge 121+** (Windows, macOS with Apple Silicon, Linux) or **Firefox 141+ on Windows**, and
+Requirements: **Chrome or Edge 121+** (Windows, macOS with Apple Silicon, Linux) or **Firefox 142+ on Windows**, and
 a GPU with WebGPU support. GPUs without `shader-f16` run the engine's f32 kernels, slower but the same picture.
 
 ## How to use
@@ -125,6 +127,17 @@ pwsh tools/build_extension.ps1 -EngineRepo <path>   # also refreshes FlyHigh's b
 maps onto the engine. The previous engine stays in
 `web/rt` and on npm as [`framegen`](https://www.npmjs.com/package/framegen) ([packages/rt](packages/rt)); its notes are
 in [docs/TECHNICAL.md](docs/TECHNICAL.md). New integrations should use the engine directly.
+
+### Translating Framegen
+
+Framegen follows the browser interface language by default and falls back to English. The **Interface language**
+setting overrides that choice for the settings page, toolbar popup, and player controls. Technical diagnostics in the
+player use English in every locale.
+
+To add a translation, copy [the English catalog](extension/_locales/en/messages.json) to
+`extension/_locales/<locale>/messages.json` using a WebExtensions locale code, then translate the `message` values.
+Keep the keys and placeholders such as `{fps}` and `{name}`. Add the locale and its native language name to
+`LANGUAGES` in [i18n.js](extension/src/i18n.js). Run the tests and open the unpacked extension to review the translation.
 
 ## Support the project
 

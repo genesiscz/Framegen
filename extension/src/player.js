@@ -6,28 +6,43 @@ import { log } from './log.js';
 import { loadEngine, tuneStore, SIZES } from './engine.js';
 import { makeReadable, isCorsError } from './capture.js';
 import { Presenter } from './present.js';
+import { Profiles } from './profiles.js';
 import { Upscaler } from './upscale.js';
 import { UpscaleWatch, fixedRateShortfall } from './gpu-budget.js';
+import { PaintedFrames } from './painted-frames.js';
+import { t, tEnglish } from './i18n.js';
 
 const url = p => chrome.runtime.getURL(p);
 const ENGINE_URLS = {
-  module: url('engine/flyhigh_web.js'), adapters: url('engine/adapters.js'),
   graph: url('engine/graph.json'), manifest: url('engine/flyhighfg.json'), weights: url('engine/flyhighfg.bin'),
 };
-const SR_URLS = { module: url('rt/sr.js'), weights: url('assets/rt_sr.bin'), manifest: url('assets/rt_sr.json') };
-const BLOCKED_MESSAGE = "This site's security policy forbids WebAssembly for extensions, so Framegen cannot run here";
-const GPU_HELP = 'WebGPU is off. Enable "Use graphics acceleration" in the browser settings, restart the browser and update the GPU driver. Very old GPUs are not supported.';
-const NO_ADAPTER_HELP = 'The browser gives WebGPU no GPU right now. Restart the browser (after a driver reset, for example when a game crashed, it stays off until then); if it persists, check that WebGPU is hardware accelerated on chrome://gpu and update the GPU driver.';
+const SR_URLS = { weights: url('assets/rt_sr.bin'), manifest: url('assets/rt_sr.json') };
 const MAX_INPUTS = 24, MAX_OUTPUTS = 20;
 // an output not named by a present within this time after its due was dropped or superseded: the slot is free again
 const OUTPUT_HOLD_MS = 250;
 const UI_INTERVAL_MS = 1000 / 15;
 const HUD_INTERVAL_MS = 400;
 const TUNE_IDLE_POLL_MS = 3000, TUNE_FORCE_AFTER_MS = 120000;
+const rateNumber = value => Number(value.toFixed(2));
 
-export const STREAM_KEYS = ['res', 'anime', 'periodicRepair', 'cadenceSmoothing', 'guard', 'renderCubic', 'sr'];
+function planWarning(plan, message = t) {
+  switch (plan.state) {
+    case 'no_two_x_gpu': return message('state_no_two_x_gpu');
+    case 'no_two_x_display': return message('state_no_two_x_display');
+    case 'invalid_target': return message('state_invalid_target');
+    case 'probing_gpu': return message('state_probing_gpu');
+  }
+  if (plan.clamp === 'gpu' && plan.requested_hz != null && plan.output_hz != null) {
+    return message('warning_gpu_clamp', {
+      requested: rateNumber(plan.requested_hz), output: rateNumber(plan.output_hz),
+    });
+  }
+  return plan.warning;
+}
+
+export const STREAM_KEYS = ['res', 'maxRes', 'anime', 'periodicRepair', 'cadenceSmoothing', 'guard', 'renderCubic', 'sr'];
 export const PACER_KEYS = ['factor', 'targetFps', 'fpsLimit', 'limitToDisplay', 'fillDisplay', 'motionAdaptive', 'anime', 'cadenceSmoothing', 'periodicRepair'];
-export const PRESENT_KEYS = ['hdr', 'sharpness', 'pictureMode'];
+export const PRESENT_KEYS = ['hdr', 'hdrPeak', 'sharpness', 'pictureMode'];
 export const MODE_KEYS = ['fg', 'sr', 'hdr', 'sharpness', 'pictureMode', 'compare'];
 
 const isIntegrated = name => /intel|iris|uhd|graphics 6|vega|radeon\(tm\) graphics|apu/i.test(name)
@@ -49,10 +64,16 @@ export class Player {
     this.sys = { gpu: '-', f16: false, integrated: false, hdrOk: false, hdrOn: false };
     try { this.sys.hdrOk = !!(window.matchMedia && matchMedia('(dynamic-range: high)').matches); } catch { /* no media queries */ }
     this.video = null;
+    this.slowSource = false;
+    this.sourceRun = 0;
+    this.sourceRunSlow = false;
+    this.lastSourcePts = NaN;
     this.watched = null;
     this.running = false;
     this.epoch = 0;
     this.rvfc = { id: null, video: null };
+    this.paintedFrames = null;
+    this.countGivenUp = false;
     this.rafId = null;
     this.stream = null;
     this.streamKey = '';
@@ -90,7 +111,7 @@ export class Player {
   }
 
   freshStats() {
-    return { fpsWin: [], dropWin: [], drops: 0, factor: 1, inputExhausted: 0, presents: 0 };
+    return { fpsWin: [], dropWin: [], sourceWin: [], drops: 0, factor: 1, inputExhausted: 0, presents: 0 };
   }
 
   get cfg() { return this.settings.cfg; }
@@ -107,10 +128,10 @@ export class Player {
     if (!this.backendLoading) {
       this.backendLoading = (async () => {
         await this.settings.ready;
-        if (!navigator.gpu) throw new Error(GPU_HELP);
+        if (!navigator.gpu) throw new Error(t('gpu_help'));
         // the engine would fail on the same empty answer with wgpu's backend dump instead of something a viewer can act on
         const adapter = await navigator.gpu.requestAdapter().catch(() => null);
-        if (!adapter) throw new Error(NO_ADAPTER_HELP);
+        if (!adapter) throw new Error(t('no_adapter_help'));
         let backend;
         try {
           backend = await loadEngine(ENGINE_URLS);
@@ -118,9 +139,9 @@ export class Player {
           if (e?.wasmBlocked) {
             // Chrome applies the page's CSP to the content script's world when WebAssembly compiles: without
             // 'wasm-unsafe-eval' or 'unsafe-eval' in its script-src nothing in the extension can run the engine here
-            this.blocked = BLOCKED_MESSAGE;
-            log(this.blocked, e.message);
-            throw new Error(this.blocked);
+            this.blocked = true;
+            log(t('blocked_wasm'), e.message);
+            throw new Error(t('blocked_wasm'));
           }
           throw e;
         }
@@ -140,21 +161,26 @@ export class Player {
 
   // Adapter info for the popup before any device exists: no device, no weights.
   async probeAdapter() {
-    if (this.backend || this.sys.gpu !== '-' || !navigator.gpu) return;
+    if (this.backend || this.sys.gpu !== '-') return true;
+    if (!navigator.gpu) return false;
     try {
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-      if (!adapter) return;
+      if (this.backend) return true;
+      if (!adapter) return false;
       const info = adapter.info || {};
-      this.sys.gpu = info.description || [info.vendor, info.architecture].filter(Boolean).join(' ') || 'unknown GPU';
+      this.sys.gpu = info.description || [info.vendor, info.architecture].filter(Boolean).join(' ');
       this.sys.f16 = adapter.features.has('shader-f16');
       this.sys.integrated = isIntegrated(this.sys.gpu);
-    } catch { /* leave unknown */ }
+      return true;
+    } catch { return !!this.backend; }
   }
 
   prepareInterpolation(backend) {
     if (!this.kernelsReady) {
       this.kernelsReady = Promise.all([backend.loadModel(), tuneStore.loaded ? null : tuneStore.load()])
-        .then(() => backend.precompile().catch(e => log('precompile', e)))
+        .then(() => backend.precompile((done, total) => {
+          if (this.isPreparing) this.notices.setHud(t('starting_kernels', { done, total }), true);
+        }).catch(e => log('precompile', e)))
         .then(() => { if (this.backend === backend) this.interpolationReady = true; })
         .catch(e => {
           if (this.backend === backend) this.kernelsReady = null;
@@ -165,7 +191,7 @@ export class Player {
   }
 
   async preload() {
-    if (this.blocked) throw new Error(this.blocked);
+    if (this.blocked) throw new Error(t('blocked_wasm'));
     const backend = await this.ensureBackend();
     if (this.cfg.fg) await this.prepareInterpolation(backend);
     return backend;
@@ -178,16 +204,35 @@ export class Player {
   }
 
   // Video mode: one source frame of lookahead and cadence re-timing of drawings held on 2s; anime with cadence
-  // smoothing and repair on.
+  // smoothing and repair on, for sources up to 30 fps. Animation is not drawn on twos at 60 fps, and there the
+  // lookahead only costs: a 1080p60 game clip lost 36 decoded frames in 30 s instead of 6.
   videoMode() {
     const c = this.cfg;
-    return !!(c.anime && c.cadenceSmoothing && c.periodicRepair !== false);
+    return !!(c.anime && c.cadenceSmoothing && c.periodicRepair !== false && this.slowSource);
+  }
+
+  // Held frames are told apart only at 32 ms a frame or more, where animation is drawn on twos and a change after a held
+  // frame is shown as drawn. Game footage in a 60 fps stream repeats frames unevenly (30 to 45 fps of its own), and
+  // there every change after a repeat lost its in-betweens: 60 to 100 pictures a second on 240 Hz instead of 236.
+  heldFrames() {
+    return !!(this.cfg.anime && this.slowSource);
+  }
+
+  // Eight source intervals in a row on one side of 32 ms decide; a seek or a dropped frame does not.
+  noteSourceInterval(pts) {
+    const interval = pts - this.lastSourcePts;
+    this.lastSourcePts = pts;
+    if (!(interval > 0 && interval < 200)) return;
+    const slow = interval >= 32;
+    this.sourceRun = slow === this.sourceRunSlow ? this.sourceRun + 1 : 1;
+    this.sourceRunSlow = slow;
+    if (this.sourceRun >= 8) this.slowSource = slow;
   }
 
   buildSpec(width, height) {
     const c = this.cfg;
     const spec = { width, height, res: c.res, repair: this.repairLevel(), render: c.renderCubic ? 'bicubic' : 'bilinear',
-      guard: !!c.guard, video: this.videoMode(), anime: !!c.anime, tune: null };
+      guard: !!c.guard, video: this.videoMode(), held: this.heldFrames(), tune: null };
     spec.tune = tuneStore.get(this.backend.tuneKey(spec));
     return spec;
   }
@@ -198,6 +243,7 @@ export class Player {
       : c.factor === 'target' ? { target: c.targetFps } : { factor: Number(c.factor) };
     const w = this.spec?.width || 848, h = this.spec?.height || 480;
     return {
+      ...this.backend?.pacerDefaults(),
       mode,
       fpsLimit: c.factor === 'auto' ? c.fpsLimit : null,
       limitToDisplay: c.limitToDisplay !== false,
@@ -279,7 +325,8 @@ export class Player {
       if (replacing) this.pacer.modeChange(now);
       const pacer = this.pacer, stream = this.stream;
       this.costSink = { costSample: (...sample) =>
-        this.stream === stream && this.pacer === pacer && pacer.costSample(...sample) };
+        this.stream === stream && this.pacer === pacer && pacer.costSample(...sample),
+      wantsPair: () => pacer.wantsPair() };
       this.costs = new this.backend.adapters.CostSampler(this.costSink, this.backend.nudge);
     }
     log('stream', `${width}x${height}`, spec.video ? 'video' : 'realtime', `rung ${spec.res}`, `repair ${spec.repair}`, spec.tune ? 'tuned' : 'untuned', this.backend.class);
@@ -324,6 +371,7 @@ export class Player {
   resetPipeline(reason, hideCanvas) {
     const now = performance.now();
     this.resetSlots();
+    this.paintedFrames?.restart();
     this.poolDims = null;
     if (this.stream) { try { this.stream.reset(); } catch (e) { log('stream reset', e); } }
     if (this.pacer) {
@@ -374,14 +422,24 @@ export class Player {
   // ---------- pool size ----------
   // Presentation-sized pools for the sharp full-resolution render; with the upscaler active and a genuinely smaller
   // source, the native pixels, so it gets real low-resolution input instead of a frame already enlarged to the canvas.
+  maxDims() {
+    return this.cfg.maxRes === 2160 ? [3840, 2160] : this.cfg.maxRes === 1440 ? [2560, 1440] : [1920, 1080];
+  }
+
   wantedPoolDims() {
     const v = this.video;
     const fw = v.videoWidth, fh = v.videoHeight;
-    const s = Math.min(1, 1920 / fw, 1080 / fh);
+    const [maxW, maxH] = this.maxDims();
+    const s = Math.min(1, maxW / fw, maxH / fh);
     const sw = Math.round(fw * s), sh = Math.round(fh * s);
     const ow = this.overlay.width, oh = this.overlay.height;
     if (this.wantsUpscale() && this.backend.f16 && Upscaler.needed(sw, sh, ow, oh)) return [sw, sh];
-    if (ow && oh) return [ow, oh];
+    if (ow && oh) {
+      // Above 1920x1080 the pool is no larger than the source: a 1080p video in a 4K canvas took a 4K pool, four
+      // times the memory and three times the render time for a picture the canvas scales just as well.
+      const k = Math.min(1, Math.max(sw / ow, sh / oh, Math.min(1920 / ow, 1080 / oh)));
+      return [Math.round(ow * k), Math.round(oh * k)];
+    }
     return [sw, sh];
   }
 
@@ -429,7 +487,13 @@ export class Player {
 
   configurePresenter() {
     if (!this.presenter) return;
-    this.sys.hdrOn = this.presenter.configure({ hdr: this.cfg.hdr && this.sys.hdrOk, sharpness: this.cfg.sharpness, pictureMode: this.cfg.pictureMode });
+    this.sys.hdrOn = this.presenter.configure({ hdr: this.cfg.hdr && this.sys.hdrOk, hdrPeak: this.cfg.hdrPeak, sharpness: this.cfg.sharpness, pictureMode: this.cfg.pictureMode });
+  }
+
+  // Resolves false while nothing is presented yet or the canvas cannot be HDR.
+  drawHdrLevels(canvas) {
+    if (!this.presenter || !this.sys.hdrOk) return Promise.resolve(false);
+    return this.presenter.drawLevels(canvas, Profiles.HDR_PEAKS).catch(() => false);
   }
 
   wantsUpscale() {
@@ -442,11 +506,22 @@ export class Player {
     this.upscaler.load().catch(e => log('SR', e));
   }
 
+  // Half a source frame's time is the most the upscale may take. When it stops, the Pacer drops its present cost
+  // with a mode change, or nothing would be generated with the cost of an upscale that no longer runs.
+  upscalerTooSlow(now) {
+    const up = this.upscaler;
+    if (up.slowMs) return true;
+    if (!up.tooSlow(this.sourceIntervalMs / this.playbackRate() / 2)) return false;
+    this.pacer?.modeChange(now);
+    return true;
+  }
+
   present(texture, now, { source = -1 } = {}) {
     if (!this.presenter || !this.overlay.fitSupported) return;
     let tex = texture;
     if (this.wantsUpscale() && this.backend.f16 && this.upscaler?.ready
-        && Upscaler.needed(texture.width, texture.height, this.overlay.width, this.overlay.height)) {
+        && Upscaler.needed(texture.width, texture.height, this.overlay.width, this.overlay.height)
+        && !this.upscalerTooSlow(now)) {
       tex = this.upscaler.process(texture, now, this.costSink) || texture;
     }
     if (this.upscaleWatch.note(tex !== texture)) this.presentCostStale = true;
@@ -502,6 +577,13 @@ export class Player {
     this.running = false;
     const epoch = this.cancelLoops();
     this.preparing(true);
+    if (this.video !== video) {
+      this.slowSource = false;
+      this.sourceRun = 0;
+      this.paintedFrames = PaintedFrames.supported(video) ? new PaintedFrames(video) : null;
+      this.countGivenUp = false;
+    }
+    this.paintedFrames?.restart();
     this.video = video;
     this.watch(video);
     await this.ensureBackend();
@@ -531,7 +613,7 @@ export class Player {
         this.probe(video);
       } catch (e) {
         if (isCorsError(e)) {
-          this.notices.showCritical('Framegen: the video lacks CORS, reloading it');
+          this.notices.showCritical(t('cors_reload'));
           await makeReadable(video, log);
           if (epoch !== this.epoch || this.video !== video) return;
           try { this.probe(video); } catch (e2) { log('probe skipped', e2.name || e2); }
@@ -558,10 +640,9 @@ export class Player {
     // the first seconds stall while the browser prepares pipelines: not a GPU limit
     this.pacer?.modeChange(performance.now());
     if (!this.needsCanvas()) { this.overlay.passthrough(); this.preparing(false); }
-    this.notices.setHud('', this.cfg.debug || this.cfg.showFps);
+    if (!this.isPreparing) this.notices.setHud('', this.cfg.showFps);
     if (this.sys.integrated) {
-      this.notices.advise(`Chrome is running on the integrated GPU (${this.sys.gpu}). For full speed: `
-        + 'Windows Settings → Display → Graphics → Chrome → High performance, then restart Chrome.', 14000);
+      this.notices.advise(t('integrated_advice', { gpu: this.sys.gpu || t('unknown_gpu') }), 14000);
     }
     this.hooks.onStateChange(true);
     this.armVideoFrames(epoch);
@@ -583,6 +664,7 @@ export class Player {
   preparing(on) {
     if (this.isPreparing === on) return;
     this.isPreparing = on;
+    this.notices.setHud(on ? t('starting') : '', on || (this.running && this.cfg.showFps));
     this.hooks.onPreparing?.(on);
   }
 
@@ -624,21 +706,55 @@ export class Player {
   }
 
   // ---------- source frames ----------
-  async onVideoFrame(metadata, epoch) {
+  onVideoFrame(metadata, epoch) {
     this.armVideoFrames(epoch);
+    if (this.paintedFrames) return this.onFrameTime(metadata);
+    if (this.frameWanted()) return this.takeFrame(epoch, at => this.callbackTiming(metadata, at));
+  }
+
+  onFrameTime(metadata) {
+    const frames = this.paintedFrames;
+    frames.anchor(Number(metadata?.mediaTime) * 1000, Number(metadata?.presentedFrames));
+    if (frames.usable) return;
+    this.paintedFrames = null;
+    this.countGivenUp = true;
+    log('painted frame count does not follow the video, frames from the callbacks');
+    this.resetPipeline('frame count', false);
+  }
+
+  frameWanted() {
     const video = this.video;
     if (video.videoWidth !== this.overlay.sourceWidth || video.videoHeight !== this.overlay.sourceHeight) this.layoutOverlay(null);
-    if (!this.overlay.fitSupported) return;
-    if (!this.needsCanvas()) { this.overlay.passthrough(); return; }
-    if (this.busyEpoch !== null) return;
+    if (!this.overlay.fitSupported) return false;
+    if (!this.needsCanvas()) { this.overlay.passthrough(); return false; }
+    return this.busyEpoch === null;
+  }
+
+  callbackTiming(metadata, now) {
+    const pts = Number.isFinite(metadata?.mediaTime) ? metadata.mediaTime * 1000 : now * this.playbackRate();
+    const presented = Number(metadata?.presentedFrames);
+    let skipped = 0;
+    if (Number.isFinite(presented)) {
+      if (this.lastPresentedFrames !== null && presented - this.lastPresentedFrames > 1) skipped = presented - this.lastPresentedFrames - 1;
+      this.lastPresentedFrames = presented;
+    }
+    return { pts, skipped };
+  }
+
+  async takeFrame(epoch, timing) {
+    const video = this.video;
     this.busyEpoch = epoch;
     let stream;
     try {
       const now = performance.now();
+      const { pts, skipped } = timing(now);
+      const taken = this.stats.sourceWin;
+      taken.push({ at: now, skipped });
+      while (taken[0].at < now - 1000) taken.shift();
       if (!video.videoWidth || !video.videoHeight) return;
       if (this.cfg.fg && !this.interpolationReady && !this.kernelsReady) {
         this.prepareInterpolation(this.backend).catch(e => {
-          if (this.running && this.cfg.fg && epoch === this.epoch) this.fail('Framegen error: ' + (e?.message || e), e);
+          if (this.running && this.cfg.fg && epoch === this.epoch) this.fail(t('framegen_error', { detail: e?.message || e }), e);
         });
       }
       if (!this.cfg.fg || !this.interpolationReady) {
@@ -651,16 +767,10 @@ export class Player {
         this.ensurePacer();
         this.pacer.modeChange(performance.now());
       }
+      this.noteSourceInterval(pts);
       const [w, h] = this.poolDimsNow();
       this.ensureStream(w, h);
       stream = this.stream;
-      const pts = Number.isFinite(metadata?.mediaTime) ? metadata.mediaTime * 1000 : now * this.playbackRate();
-      const presented = Number(metadata?.presentedFrames);
-      let skipped = 0;
-      if (Number.isFinite(presented)) {
-        if (this.lastPresentedFrames !== null && presented - this.lastPresentedFrames > 1) skipped = presented - this.lastPresentedFrames - 1;
-        this.lastPresentedFrames = presented;
-      }
       if (this.lastPts !== null && pts > this.lastPts) {
         const d = (pts - this.lastPts) / (skipped + 1);
         if (d > 1 && d < 500) this.sourceIntervalMs = this.sourceIntervalMs * 0.9 + d * 0.1;
@@ -706,9 +816,9 @@ export class Player {
       if (e?.name === 'OperationError') {
         log('frame skipped (decoder gap)');
       } else if (isCorsError(e)) {
-        this.fail('Framegen: the video is not readable (CORS)', e);
+        this.fail(t('cors_unreadable'), e);
       } else {
-        this.fail('Framegen error: ' + (e?.message || e), e);
+        this.fail(t('framegen_error', { detail: e?.message || e }), e);
       }
     } finally {
       if (this.busyEpoch === epoch) this.busyEpoch = null;
@@ -784,6 +894,8 @@ export class Player {
       this.hooks.onUiTick(now, rect);
     }
     if (!this.needsCanvas()) { this.overlay.passthrough(); return; }
+    const frames = this.paintedFrames;
+    if (frames && frames.pending() && this.frameWanted()) this.takeFrame(this.epoch, at => frames.take(at, this.playbackRate()));
     if (!this.cfg.fg || !this.stream || !this.pacer) return;
     if (this.presentCostStale) this.forgetPresentCost();
     const tick = this.pacer.tick(now);
@@ -813,13 +925,15 @@ export class Player {
     this.generate(now, tick.generate);
     if (now - this.hudAt > HUD_INTERVAL_MS) {
       this.hudAt = now;
-      this.notices.setHud(this.hudText(), this.cfg.debug || this.cfg.showFps);
+      // showFps is the switch for the plate itself; Debug only picks the verbose text
+      if (!this.isPreparing) this.notices.setHud(this.hudText(), this.cfg.showFps);
       this.hooks.onStatus();
     }
   }
 
   layoutOverlay(rect) {
-    const changed = this.overlay.position(this.video, rect, { needsCanvas: this.needsCanvas(), debug: this.cfg.debug });
+    const [maxWidth, maxHeight] = this.maxDims();
+    const changed = this.overlay.position(this.video, rect, { needsCanvas: this.needsCanvas(), debug: this.cfg.debug, maxWidth, maxHeight });
     if (changed && this.running) this.resetPipeline('canvas geometry', false);
     this.subtitles.sync({ active: this.cfg.subtitleOverlay && this.running && this.needsCanvas() && !!this.video,
       video: this.video, canvas: this.overlay.canvas, canvasVisible: this.overlay.fitSupported && this.overlay.visible });
@@ -849,11 +963,12 @@ export class Player {
     }
     if (!this.cfg.compare) this.compareRing = [];
     if (changed.has('debug')) this.syncRecording();
-    if (changed.has('showFps') || changed.has('debug')) this.notices.hudVisible(this.running && (this.cfg.debug || this.cfg.showFps));
+    if (changed.has('showFps') || changed.has('debug')) this.notices.hudVisible(this.running && this.cfg.showFps);
     if (changed.has('showWarnings') && !this.cfg.showWarnings) this.notices.hideWarnings();
     if (changed.has('showWatermark') && !this.cfg.showWatermark) this.notices.watermark.style.display = 'none';
+    if (changed.has('maxRes') && this.running) this.layoutOverlay(null);
     if (changed.has('subtitleOverlay')) this.layoutOverlay(null);
-    if (has(MODE_KEYS)) this.redrawPaused();
+    if (has(MODE_KEYS) || changed.has('maxRes') || changed.has('hdrPeak')) this.redrawPaused();
   }
 
   // A paused video delivers no frames, so a new look would not show until playback resumed.
@@ -869,7 +984,7 @@ export class Player {
       this.source.write(slot, this.video);
       this.present(this.stream.inputTexture(slot), performance.now(), { source: slot });
     }).catch(e => {
-      if (epoch === this.epoch && this.running && e?.name !== 'OperationError') this.fail('Framegen: could not redraw the paused video', e);
+      if (epoch === this.epoch && this.running && e?.name !== 'OperationError') this.fail(t('redraw_failed'), e);
     });
   }
 
@@ -903,18 +1018,18 @@ export class Player {
     this.overlay.hideInstant();
     if (!wasRunning || !video?.isConnected || this.recovering) { this.hooks.onStateChange(false); return; }
     this.recovering = true;
-    this.notices.showCritical('Framegen: GPU reset detected, recovering');
+    this.notices.showCritical(t('gpu_recovering'));
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           await this.ensureBackend();
           await this.start(video);
-          if (this.running) { this.notices.advise('GPU connection restored', 3500); return; }
+          if (this.running) { this.notices.advise(t('gpu_restored'), 3500); return; }
         } catch (e) {
           log('recovery attempt failed', e);
         }
       }
-      this.notices.showCritical('Framegen: GPU recovery failed, reload this page');
+      this.notices.showCritical(t('gpu_recovery_failed'));
       this.hooks.onStateChange(false);
     } finally {
       this.recovering = false;
@@ -926,23 +1041,22 @@ export class Player {
     try { return this.pacer ? this.pacer.report() : null; } catch { return null; }
   }
 
-  rateLabel() {
+  rateLabel(message = t) {
     const c = this.cfg;
-    if (c.factor === 'auto') return c.fpsLimit !== null ? `Auto · max ${Number(c.fpsLimit.toFixed(2))} FPS` : 'Auto';
-    if (c.factor === 'hz') return 'Match display';
-    if (c.factor === 'target') return `Custom ${Number(c.targetFps.toFixed(2))} FPS`;
-    return `${c.factor}× source`;
+    if (c.factor === 'auto') return c.fpsLimit !== null ? message('auto_limit', { rate: rateNumber(c.fpsLimit) }) : message('auto');
+    if (c.factor === 'hz') return message('match_display');
+    if (c.factor === 'target') return message('custom_rate', { rate: rateNumber(c.targetFps) });
+    return message('factor_source', { factor: c.factor });
   }
 
-  rateState(r) {
-    const label = this.rateLabel();
+  rateState(r, message = t) {
+    const label = this.rateLabel(message);
     const plan = r?.plan;
     if (!plan || plan.state === 'factor') return label;
-    const hz = plan.output_hz ? ` (~${Number(plan.output_hz.toFixed(2))} FPS)` : '';
-    if (plan.state === 'measuring') return `${label} · measuring`;
-    if (!plan.interpolation_allowed) return `${label} · ${plan.warning || plan.state.replace(/_/g, ' ')}`;
-    if (plan.clamp === 'display') return `${label}${hz} · browser callback limit`;
-    if (plan.clamp) return `${label}${hz} · ${plan.clamp.replace(/_/g, ' ')}`;
+    const hz = plan.output_hz ? message('rate_approx', { rate: rateNumber(plan.output_hz) }) : '';
+    if (plan.state === 'measuring') return `${label} · ${message('measuring')}`;
+    if (!plan.interpolation_allowed) return `${label} · ${planWarning(plan, message) || plan.state.replaceAll('_', ' ')}`;
+    if (plan.clamp) return `${label}${hz} · ${message(`clamp_${plan.clamp}`)}`;
     return `${label}${hz}`;
   }
 
@@ -951,18 +1065,20 @@ export class Player {
   warningText(r) {
     const c = this.cfg;
     if (!c.fg || !r) return null;
-    if (this.source?.path === 'canvas') return 'This Firefox version is too old for smooth frame generation: update Firefox';
+    if (this.source?.path === 'canvas') return t('warning_old_firefox');
     const presents = Math.max(1, this.stats.fpsWin.length);
     const dropping = (this.stats.dropWin.length / 2) / presents > 0.12;
     const fixed = typeof c.factor === 'number';
-    if (fixed && dropping) return 'Frames are dropping: lower the output rate or the quality, or switch to Auto';
+    if (fixed && dropping) return t('warning_drops');
     const short = fixed && c.factor > 1 ? fixedRateShortfall(r) : null;
     if (short) return `No frames are generated: ${c.factor}× needs ${short.need.toFixed(0)} ms of GPU for each ${short.interval.toFixed(0)} ms frame at this quality. Lower the quality${c.sr ? ', turn Upscale off' : ''} or switch to Auto`;
     const plan = r.plan;
-    if (c.factor === 'auto' && plan?.state === 'no_two_x_gpu') return 'The GPU cannot keep up even at 2x: lower the quality';
+    if (c.factor === 'auto' && plan?.state === 'no_two_x_gpu') return t('warning_auto_gpu');
     if (plan?.warning && !['measuring', 'factor'].includes(plan.state)
-        && !['display', 'minimum', 'runtime'].includes(plan.clamp)) return plan.warning;
-    if (fixed && this.stats.factor > 1 && this.stats.factor < c.factor) return `The GPU sustains ${this.stats.factor}× at this quality, not ${c.factor}×`;
+        && !['display', 'minimum', 'runtime'].includes(plan.clamp)) return planWarning(plan);
+    if (fixed && this.stats.factor > 1 && this.stats.factor < c.factor) {
+      return t('warning_fixed_gpu', { actual: this.stats.factor, requested: c.factor });
+    }
     return null;
   }
 
@@ -971,11 +1087,11 @@ export class Player {
     const fps = this.stats.fpsWin.length;
     const v = this.video;
     const mid = r ? r.mid_cost_ms : 0;
-    if (!this.cfg.debug) return `FG ${fps}fps · ${this.rateLabel()} · ${mid.toFixed(0)}ms`;
+    if (!this.cfg.debug) return t('hud_fps_rate', { fps, rate: this.rateLabel(), mid: mid.toFixed(0) });
     if (!r) return `FG ${fps}fps`;
     const srcHz = r.source_hz ? r.source_hz.toFixed(0) : '?';
     return [
-      `${v.videoWidth}x${v.videoHeight}@${srcHz} → ${fps}fps ×${this.stats.factor} (${this.rateLabel()})`,
+      `${v.videoWidth}x${v.videoHeight}@${srcHz} → ${fps}fps ×${this.stats.factor} (${this.rateLabel(tEnglish)})`,
       `pair ${r.pair_cost_ms.toFixed(1)} + mid ${mid.toFixed(1)}ms@${this.cfg.res}p · present ${r.present_cost_ms.toFixed(1)}`,
       `buf ${r.delay_ms.toFixed(0)} · rAF ${r.display.display_hz}Hz · late ${r.late_avg_ms.toFixed(1)}`,
       `drop ${this.stats.drops} (${r.pressure.toFixed(1)}) · penalty ${r.penalty}+${r.strain_penalty}`,
@@ -984,20 +1100,37 @@ export class Player {
     ].join('  ·  ');
   }
 
+  intakeLine() {
+    const now = performance.now();
+    const taken = this.stats.sourceWin.filter(f => f.at >= now - 1000);
+    const missed = taken.reduce((sum, f) => sum + f.skipped, 0);
+    const via = this.paintedFrames ? 'painted count' : this.countGivenUp ? 'video callbacks (painted count given up)' : 'video callbacks';
+    return `frames: ${via} · taken: ${taken.length}/s · missed: ${missed}/s`;
+  }
+
   statusLines() {
     const c = this.cfg;
     const r = this.report();
     const video = this.video || this.hooks.candidateVideo();
     const frameSize = this.spec || this.pictureInput;
     const srNeeded = !frameSize || Upscaler.needed(frameSize.width, frameSize.height, this.overlay.width, this.overlay.height);
-    const srState = this.wantsUpscale() ? (!this.backend?.f16 && this.backend ? 'unavailable (no f16)' : !this.upscaler?.ready ? 'loading' : srNeeded ? 'on x2' : 'ready, not needed at this size') : 'off';
+    let srState = 'off';
+    if (this.wantsUpscale()) {
+      if (this.backend && !this.backend.f16) srState = 'unavailable (no f16)';
+      else if (!this.upscaler?.ready) srState = 'loading';
+      else if (this.upscaler.slowMs) srState = `off, too slow on this GPU (${this.upscaler.slowMs.toFixed(0)} ms a frame)`;
+      else srState = srNeeded ? 'on x2' : 'ready, not needed at this size';
+    }
+    const engine = this.backend?.class || (this.blocked
+      ? `unavailable (${tEnglish('blocked_wasm')})` : 'not loaded');
+    const hdr = !this.sys.hdrOk ? 'display not HDR' : c.hdr ? (this.sys.hdrOn ? `on, peak ${c.hdrPeak}x` : 'failed, SDR') : 'off';
     const lines = [
-      `GPU: ${this.sys.gpu}${this.sys.integrated ? ' ⚠ INTEGRATED' : ''}`,
-      `engine: ${this.backend ? this.backend.class : (this.blocked ? 'unavailable (' + this.blocked + ')' : 'not loaded')}`,
+      `GPU: ${this.sys.gpu || 'unknown GPU'}${this.sys.integrated ? ' ⚠ INTEGRATED' : ''}`,
+      `engine: ${engine}`,
       `FG: ${c.fg ? 'on' : 'OFF'} · upscale: ${srState}`,
       `source: ${video?.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : 'unknown'}`,
-      `output rate: ${this.rateState(r)}`,
-      `HDR: ${!this.sys.hdrOk ? 'display not HDR' : (c.hdr ? (this.sys.hdrOn ? 'on' : 'failed, SDR') : 'off')}`,
+      `output rate: ${this.rateState(r, tEnglish)}`,
+      `HDR: ${hdr}`,
       `sharpness: ${c.sharpness === 0 ? 'off' : c.sharpness}`,
       `status: ${this.running ? 'running' : 'stopped'}`,
     ];
@@ -1006,6 +1139,7 @@ export class Player {
       lines.push(
         `out: ${this.stats.fpsWin.length}fps · factor ×${this.stats.factor}`,
         `browser callbacks: ${r.display.measured ? r.display.display_hz + 'Hz' : 'measuring'} · source: ${r.source_hz ? r.source_hz.toFixed(2) : '?'}fps`,
+        this.intakeLine(),
         `pair: ${r.pair_cost_ms.toFixed(1)}ms · mid: ${r.mid_cost_ms.toFixed(1)}ms @ ${c.res}p · present: ${r.present_cost_ms.toFixed(1)}ms`,
         `delay: ${r.delay_ms.toFixed(0)}ms · drops: ${this.stats.drops} · queue: ${r.queued}`,
         `VRAM pool: ~${pool.toFixed(0)}MB${this.spec?.video ? ' · video mode (lookahead)' : ''}`);
@@ -1019,7 +1153,7 @@ export class Player {
     return {
       running: this.running,
       gpu: this.sys.gpu, integrated: this.sys.integrated, f16: this.sys.f16,
-      engine: this.backend ? this.backend.class : null, blocked: this.blocked,
+      engine: this.backend ? this.backend.class : null, blocked: this.blocked ? t('blocked_wasm') : null,
       fps: this.stats.fpsWin.length, factor: this.stats.factor,
       midMs: r ? +r.mid_cost_ms.toFixed(1) : 0, pairMs: r ? +r.pair_cost_ms.toFixed(1) : 0,
       drops: this.stats.drops, res: this.cfg.res,

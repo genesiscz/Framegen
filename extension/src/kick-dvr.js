@@ -4,6 +4,7 @@
 // rebuilt source of the same recording starts at 0, the position from before the rebuild is put back. The playback
 // speed goes back with it: the browser resets it to the default when a source is dropped, and in the recorded
 // restarts the player did not set it again.
+import { t } from './i18n.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
 const MIN_POSITION_S = 30;    // below this there is nothing worth restoring
@@ -70,7 +71,7 @@ export function watchKickDvr({ log = () => {} } = {}) {
     const speedLost = v.playbackRate === v.defaultPlaybackRate && rate !== v.playbackRate;
     if (speedLost) v.playbackRate = rate;
     log('kick: the player restarted the recording at 0, back to', to.toFixed(1), speedLost ? `at ${rate}x` : '');
-    toast(`Kick restarted the stream from the beginning: back at ${clock(to)}${speedLost ? `, speed ${rate}x` : ''}`);
+    toast(t('kick_rewind', { time: clock(to) }) + (speedLost ? `, ${rate}x` : ''));
   };
   for (const type of ['timeupdate', 'seeking']) document.addEventListener(type, note, true);
   document.addEventListener('emptied', e => {

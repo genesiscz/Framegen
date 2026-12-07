@@ -2,16 +2,25 @@
 // settings panel that morphs out of it. Settings changes go through the settings object; the host reacts to them.
 import { Profiles } from '../profiles.js';
 import { PICTURE_MODES, PICTURE_SWATCH_FILTERS } from '../picture-modes.js';
-import { svgIcon, GITHUB_PATH, FRAMEGEN_MARK } from './icons.js';
+import { svgIcon, GITHUB_PATH, framegenMark } from './icons.js';
+import { getLanguage, t, translate } from '../i18n.js';
 
 const INLINE_SETTINGS_MIN_WIDTH = 300, INLINE_SETTINGS_MIN_HEIGHT = 180;
 const ISLAND_HALF = 57;
 const VIEW_HEIGHT = { settings: 626, picture: 436 };
-const SHARPNESS_LABELS = ['Off', 'Low', 'Medium', 'High'];
+const SHARPNESS_LABELS = ['off', 'low', 'medium', 'sharpness_high'];
 const clampUnit = value => Math.min(1, Math.max(0, value));
 const ease = value => { const t = clampUnit(value); return t * t * (3 - 2 * t); };
 const mix = (from, to, progress) => from + (to - from) * progress;
 const coord = value => Number(value.toFixed(3));
+
+function radioButton() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('role', 'radio');
+  button.setAttribute('aria-checked', 'false');
+  return button;
+}
 
 const CSS = `
   .fc-btn{background:none;border:none;color:#fff;font:13px/1 system-ui;cursor:pointer;
@@ -59,7 +68,8 @@ const CSS = `
   .fc-side:focus-visible{outline:1px solid rgba(255,255,255,.72)!important;outline-offset:-2px!important}
   .fc-side[data-active="true"]{background:var(--fc-green)!important;color:#fff!important}
   .fc-side[data-active="true"]:hover{background:#20cd85!important}
-  .fc-side[data-preparing="true"]{animation:fc-prep 1.1s ease-in-out infinite!important}
+  .fc-side[data-preparing="true"],.fc-side[data-preparing="true"]:hover{background:rgba(255,255,255,.24)!important;
+    animation:fc-prep 1.1s ease-in-out infinite!important}
   @keyframes fc-prep{0%,100%{opacity:1}50%{opacity:.45}}
   .fc-side[data-open="true"]{background:rgba(255,255,255,.11)!important;color:#fff!important}
   .fc-side svg{display:block!important;margin:auto!important}
@@ -89,15 +99,15 @@ const CSS = `
   .fc-panel[data-view="picture"] .fc-version,
   .fc-panel[data-view="picture"] .fc-icon-link{display:none!important}
   .fc-looks{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:2px 0 4px;padding:0}
-  .fc-look{display:flex;align-items:center;gap:9px;min-width:0;height:44px;margin:0;padding:0 10px 0 6px;
-    border:1px solid #2b2e32;border-radius:7px;background:#17191c;color:#d8dadd;font:500 12px/1.2 system-ui;
+  .fc-panel #fcLooks .fc-look{display:flex;align-items:center;gap:9px;min-width:0;height:44px;margin:0;padding:0 10px 0 6px;
+    border:1px solid #2b2e32!important;border-radius:7px;background:#17191c!important;color:#d8dadd;font:500 12px/1.2 system-ui;
     text-align:left;cursor:pointer;outline:0;transition:background-color .12s ease,border-color .12s ease}
-  .fc-look:hover{background:#1e2124;border-color:#44484e;color:#f4f5f5}
+  .fc-panel #fcLooks .fc-look:hover{background:#1e2124!important;border-color:#44484e!important;color:#f4f5f5}
   .fc-look:focus-visible{outline:2px solid var(--fc-green);outline-offset:1px}
-  .fc-look[aria-checked="true"]{border-color:var(--fc-green);background:#14211c;color:#fff}
+  .fc-panel #fcLooks .fc-look[aria-checked="true"]{border-color:var(--fc-green)!important;background:#14211c!important;color:#fff}
   .fc-look:first-child{grid-column:1 / -1}
-  .fc-look-swatch{width:32px;height:32px;flex:none;border-radius:5px;
-    background:linear-gradient(135deg,#27357f 0%,#b4405e 48%,#efb84c 100%)}
+  .fc-panel #fcLooks .fc-look-swatch{display:block!important;width:32px;height:32px;flex:none;border-radius:5px;
+    background:linear-gradient(135deg,#27357f 0%,#b4405e 48%,#efb84c 100%)!important}
   .fc-look-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fc-seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:196px;height:31px;flex:none;padding:2px;
     box-sizing:border-box;border:1px solid #34373b;border-radius:var(--fc-rail-radius);background:#181a1d}
@@ -106,6 +116,9 @@ const CSS = `
   .fc-seg button:hover{color:#f4f5f5}
   .fc-seg button:focus-visible{outline:2px solid var(--fc-green);outline-offset:1px}
   .fc-seg button[aria-checked="true"]{background:#33373c;color:#fff}
+  .fc-peak{display:flex;flex-direction:column;gap:4px;flex:none}
+  .fc-peak canvas{width:196px;height:8px;padding:0 3px;box-sizing:border-box;border-radius:2px}
+  .fc-peak canvas[hidden]{display:none}
   .fc-version{color:#747980;font:400 10px/1 system-ui}
   .fc-icon-link{width:28px;height:28px;display:flex;align-items:center;justify-content:center;
     border-radius:7px;color:#92979e;text-decoration:none;outline:none;
@@ -197,7 +210,13 @@ const CSS = `
     text-decoration:none;border-radius:4px;transition:color .12s}
   .fc-engine-link b{color:#a3a8af;font-weight:600;transition:color .12s}
   .fc-engine-link:hover,.fc-engine-link:hover b{color:#f2f3f3}
-  .fc-engine-link:focus-visible{outline:2px solid #19c37d;outline-offset:2px}`;
+  .fc-engine-link:focus-visible{outline:2px solid #19c37d;outline-offset:2px}
+  /* Firefox stalls the display while a moving, filtered or will-change layer shows over the canvas */
+  @supports (-moz-appearance:none){
+    .fc-controls-root .fc-controls-stage{transform:none!important;transition:none!important;will-change:auto!important}
+    .fc-controls-root .fc-control-surface{filter:none!important}
+    .fc-controls-root .fc-settings-clip{will-change:auto!important}
+  }`;
 
 export class Controls {
   constructor({ version, settings, host, log }) {
@@ -221,9 +240,33 @@ export class Controls {
     this.revealUntil = 0;
   }
 
-  setAdvancedLabel(text) {
+  setAdvancedLabel(key) {
     const label = this.panel?.querySelector('#fcOpenSettings span');
-    if (label) label.textContent = text;
+    if (label) {
+      label.dataset.i18n = key;
+      label.textContent = t(key);
+    }
+  }
+
+  localize() {
+    this.root.lang = getLanguage().replaceAll('_', '-');
+    translate(this.root);
+    this.localizePanelTitle();
+    for (const [select, component] of this.customSelects) {
+      const label = this.customSelectLabel(select);
+      component.trigger.setAttribute('aria-label', label);
+      component.menu.setAttribute('aria-label', label);
+      this.rebuildCustomSelect(select);
+    }
+    this.syncRateSlider();
+    if (this.panelOpen) this.updateStatus();
+    this.schedulePlacement();
+  }
+
+  localizePanelTitle() {
+    const picture = this.view === 'picture';
+    this.panel.setAttribute('aria-label', t(picture ? 'framegen_picture' : 'framegen_settings'));
+    this.panel.querySelector('#fcPanelTitle').textContent = picture ? t('picture') : 'Framegen';
   }
 
   revealFor(ms) { this.revealUntil = Math.max(this.revealUntil, performance.now() + ms); }
@@ -259,31 +302,36 @@ export class Controls {
     btn.className = 'fc-side';
     btn.type = 'button';
     btn.dataset.active = 'false';
-    btn.setAttribute('aria-label', 'Toggle Framegen');
+    btn.setAttribute('data-i18n-aria-label', 'toggle_framegen');
     btn.setAttribute('aria-pressed', 'false');
-    btn.innerHTML = FRAMEGEN_MARK;
+    btn.append(framegenMark());
     const gear = document.createElement('button');
     gear.className = 'fc-side';
     gear.type = 'button';
     gear.dataset.open = 'false';
-    gear.setAttribute('aria-label', 'Open Framegen settings');
+    gear.setAttribute('data-i18n-aria-label', 'open_framegen_settings');
     gear.setAttribute('aria-controls', 'fcSettingsPanel');
     gear.setAttribute('aria-expanded', 'false');
-    gear.innerHTML = `<svg class="fc-settings-icon" viewBox="0 0 24 24" aria-hidden="true">${svgIcon('gear').replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg>`;
+    const gearIcon = svgIcon('gear');
+    gearIcon.classList.add('fc-settings-icon');
+    gear.append(gearIcon);
     const pic = document.createElement('button');
     pic.className = 'fc-side';
     pic.type = 'button';
     pic.dataset.open = 'false';
-    pic.setAttribute('aria-label', 'Open picture settings');
+    pic.setAttribute('data-i18n-aria-label', 'open_picture_settings');
     pic.setAttribute('aria-controls', 'fcSettingsPanel');
     pic.setAttribute('aria-expanded', 'false');
-    pic.innerHTML = `<svg class="fc-settings-icon" viewBox="0 0 24 24" aria-hidden="true">${svgIcon('picture').replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg>`;
+    const pictureIcon = svgIcon('picture');
+    pictureIcon.classList.add('fc-settings-icon');
+    pic.append(pictureIcon);
     rail.append(btn, pic, gear);
     this.btn = btn;
     this.gear = gear;
     this.pic = pic;
 
     this.buildPanel();
+    this.localize();
     this.applySurfaceProgress(0);
     btn.onclick = () => this.host.onToggle();
     const toggleView = view => {
@@ -429,8 +477,7 @@ export class Controls {
     this.panel.setAttribute('aria-hidden', String(!this.panelOpen));
     if (this.panelOpen) {
       this.panel.dataset.view = this.view;
-      this.panel.setAttribute('aria-label', this.view === 'picture' ? 'Framegen picture' : 'Framegen settings');
-      this.panel.querySelector('#fcPanelTitle').textContent = this.view === 'picture' ? 'Picture' : 'Framegen';
+      this.localizePanelTitle();
       this.panel.scrollTop = 0;
       this.applySurfaceProgress(this.surfaceProgress);
     }
@@ -525,7 +572,7 @@ export class Controls {
     const panel = document.createElement('section');
     panel.className = 'fc-panel';
     panel.id = 'fcSettingsPanel';
-    panel.setAttribute('aria-label', 'Framegen settings');
+    panel.setAttribute('aria-label', t('framegen_settings'));
     panel.setAttribute('aria-hidden', 'true');
     // focusable by a press, so the focus stays inside the controls when the panel's own surface is clicked
     panel.tabIndex = -1;
@@ -534,86 +581,121 @@ export class Controls {
       <div class="fc-panel-head">
         <div class="fc-brand">
           <strong id="fcPanelTitle">Framegen</strong>
-          <span class="fc-version">v${this.version}</span>
+          <span class="fc-version"></span>
         </div>
         <a class="fc-icon-link" href="https://github.com/MONZikWasTaken/Framegen"
           target="_blank" rel="noopener noreferrer"
-          aria-label="Open Framegen on GitHub">
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${GITHUB_PATH}"/></svg>
+          aria-label="Open Framegen on GitHub" data-i18n-aria-label="open_github">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor"/></svg>
         </a>
       </div>
       <div class="fc-view" data-view="picture">
-      <div class="fc-looks" id="fcLooks" role="radiogroup" aria-label="Picture mode">
-        ${Object.entries(PICTURE_MODES).map(([key, mode]) => `<button class="fc-look" type="button" role="radio"
-          aria-checked="false" data-mode="${key}"><span class="fc-look-swatch"
-          style="filter:${PICTURE_SWATCH_FILTERS[key]}"></span><span class="fc-look-name">${mode.label}</span></button>`).join('')}
-      </div>
+      <div class="fc-looks" id="fcLooks" role="radiogroup" aria-label="Picture mode" data-i18n-aria-label="picture_mode"></div>
       <div class="fc-divider"></div>
-      <div class="fc-row"><span>Sharpness</span>
-        <div class="fc-seg" id="fcSharpness" role="radiogroup" aria-label="Sharpness">
-          ${SHARPNESS_LABELS.map((label, value) => `<button type="button" role="radio" aria-checked="false"
-            data-value="${value}">${label}</button>`).join('')}
-        </div></div>
-      <label class="fc-row"><span>Upscale<small>2× neural resolution boost</small></span>
+      <div class="fc-row"><span data-i18n="sharpness">Sharpness</span>
+        <div class="fc-seg" id="fcSharpness" role="radiogroup" aria-label="Sharpness" data-i18n-aria-label="sharpness"></div></div>
+      <label class="fc-row"><span><span data-i18n="upscale">Upscale</span><small data-i18n="upscale_short_hint">2× neural resolution boost</small></span>
         <input class="fc-sw" type="checkbox" id="fcSR"></label>
-      <label class="fc-row"><span>HDR<small>Brighter highlights on HDR displays</small></span>
+      <label class="fc-row"><span>HDR<small data-i18n="hdr_short_hint">Brighter highlights on HDR displays</small></span>
         <input class="fc-sw" type="checkbox" id="fcHDR"></label>
+      <div class="fc-row" id="fcHdrPeakRow"><span><span data-i18n="hdr_peak">HDR peak</span>
+        <small data-i18n="hdr_peak_short_hint">The brightest patch that still outshines its left one</small></span>
+        <div class="fc-peak"><canvas id="fcHdrLevels" width="190" height="8" hidden></canvas>
+        <div class="fc-seg" id="fcHdrPeak" role="radiogroup" aria-label="HDR peak" data-i18n-aria-label="hdr_peak"></div></div></div>
       </div>
       <div class="fc-view" data-view="settings">
-      <div class="fc-row fc-profile-row"><span>Profile<small>Apply a saved setup</small></span>
+      <div class="fc-row fc-profile-row"><span><span data-i18n="profile">Profile</span><small data-i18n="profile_short_hint">Apply a saved setup</small></span>
         <select class="fc-sel fc-profile" id="fcProfile" disabled>
-          <option>Loading profiles…</option>
+          <option data-i18n="loading_profiles">Loading profiles…</option>
         </select></div>
       <div class="fc-divider"></div>
-      <label class="fc-row"><span>Frame generation<small>Create smoother motion</small></span>
+      <label class="fc-row"><span><span data-i18n="generation">Frame generation</span><small data-i18n="generation_short_hint">Create smoother motion</small></span>
         <input class="fc-sw" type="checkbox" id="fcFG"></label>
-      <div class="fc-row"><span>Output rate<small>How playback is paced</small></span>
+      <label class="fc-row"><span><span data-i18n="auto_start">Auto-start on playback</span><small data-i18n="auto_start_short_hint">Start automatically when a video plays</small></span>
+        <input class="fc-sw" type="checkbox" id="fcAutoStart"></label>
+      <div class="fc-row"><span><span data-i18n="output_rate">Output rate</span><small data-i18n="output_short_hint">How playback is paced</small></span>
         <select class="fc-sel" id="fcFactor">
-          <option value="auto">Auto · recommended</option>
-          <option value="hz">Match display</option>
-          <option value="target">Custom FPS</option>
-          <option value="2">2× source</option><option value="3">3× source</option>
-          <option value="4">4× source</option><option value="5">5× source</option>
-          <option value="6">6× source</option>
+          <option value="auto" data-i18n="auto_recommended">Auto · recommended</option>
+          <option value="hz" data-i18n="match_display">Match display</option>
+          <option value="target" data-i18n="custom_fps">Custom FPS</option>
+          <option value="2" data-i18n="factor_2">2× source</option><option value="3" data-i18n="factor_3">3× source</option>
+          <option value="4" data-i18n="factor_4">4× source</option><option value="5" data-i18n="factor_5">5× source</option>
+          <option value="6" data-i18n="factor_6">6× source</option>
         </select></div>
       <label class="fc-target-control">
-        <span class="fc-target-head"><span><span id="fcRateSliderTitle">FPS limit</span>
-          <small id="fcRateSliderHint">Common rates · Auto may run lower</small></span>
-          <output id="fcTargetFpsValue" for="fcTargetFps">Unlimited</output></span>
+        <span class="fc-target-head"><span><span id="fcRateSliderTitle" data-i18n="fps_limit">FPS limit</span>
+          <small id="fcRateSliderHint" data-i18n="auto_limit_short_hint">Common rates · Auto may run lower</small></span>
+          <output id="fcTargetFpsValue" for="fcTargetFps" data-i18n="unlimited">Unlimited</output></span>
         <input class="fc-target-slider" id="fcTargetFps" type="range" min="0" max="17"
-          step="1" value="17" aria-label="FPS limit">
+          step="1" value="17" aria-label="FPS limit" data-i18n-aria-label="fps_limit">
         <span class="fc-target-scale" id="fcRateSliderScale" aria-hidden="true">
           <span>15</span><span>60</span><span>120</span><span>240</span><span>∞</span>
         </span>
       </label>
-      <div class="fc-row"><span>Quality<small>Detail against GPU load</small></span>
+      <div class="fc-row"><span><span data-i18n="quality">Quality</span><small data-i18n="quality_short_hint">Detail against GPU load</small></span>
         <select class="fc-sel" id="fcRes">
-          <option value="288">Low power</option><option value="360">Efficient</option>
-          <option value="480">Balanced</option>
-          <option value="720">High</option>
-          <option value="1080">Ultra</option>
+          <option value="288" data-i18n="low_power">Low power</option><option value="360" data-i18n="efficient">Efficient</option>
+          <option value="480" data-i18n="balanced">Balanced</option>
+          <option value="720" data-i18n="high">High</option>
+          <option value="1080" data-i18n="ultra">Ultra</option>
+        </select></div>
+      <div class="fc-row"><span><span data-i18n="max_res">Maximum output resolution</span><small data-i18n="max_res_short_hint">Largest picture drawn</small></span>
+        <select class="fc-sel" id="fcMaxRes">
+          <option value="1080" data-i18n="max_res_1080">1080p · default</option>
+          <option value="1440" data-i18n="max_res_1440">1440p · 2K</option>
+          <option value="2160" data-i18n="max_res_2160">2160p · 4K</option>
         </select></div>
       <div class="fc-divider"></div>
-      <label class="fc-row"><span>FPS counter<small>Show frame rate and render time</small></span>
+      <label class="fc-row"><span><span data-i18n="fps_counter">FPS counter</span><small data-i18n="fps_counter_short_hint">Show frame rate and render time</small></span>
         <input class="fc-sw" type="checkbox" id="fcShowFps"></label>
-      <label class="fc-row"><span>Watermark<small>Show the Framegen label on video</small></span>
+      <label class="fc-row"><span><span data-i18n="watermark">Watermark</span><small data-i18n="watermark_short_hint">Show the Framegen label on video</small></span>
         <input class="fc-sw" type="checkbox" id="fcWatermark"></label>
-      <label class="fc-row"><span>Warnings<small>Show non-critical notices over video</small></span>
+      <label class="fc-row"><span><span data-i18n="warnings">Warnings</span><small data-i18n="warnings_short_hint">Show non-critical notices over video</small></span>
         <input class="fc-sw" type="checkbox" id="fcWarnings"></label>
-      <pre class="fc-status" id="fcStatus"></pre>
+      <pre class="fc-status" id="fcStatus" lang="en"></pre>
       <button class="fc-open-settings" id="fcOpenSettings" type="button">
-        <span>Advanced settings</span>
+        <span data-i18n="advanced_settings">Advanced settings</span>
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path fill="currentColor" d="m6 3 5 5-5 5-1.2-1.2L8.6 8 4.8 4.2 6 3Z"/>
         </svg>
       </button>
       </div>
-      <a class="fc-engine-link" href="https://github.com/getflyhigh/flyhigh-engine" target="_blank" rel="noopener noreferrer">Powered by
-        <b>FlyHigh engine</b></a>`;
+      <a class="fc-engine-link" href="https://github.com/getflyhigh/flyhigh-engine" target="_blank" rel="noopener noreferrer"><span data-i18n="powered_by">Powered by</span>
+        <b data-i18n="flyhigh_engine">FlyHigh engine</b></a>`;
+    const q = id => panel.querySelector(id);
+    q('.fc-version').textContent = `v${this.version}`;
+    q('.fc-icon-link path').setAttribute('d', GITHUB_PATH);
+    const looks = q('#fcLooks');
+    for (const key of Object.keys(PICTURE_MODES)) {
+      const button = radioButton();
+      button.className = 'fc-look';
+      button.dataset.mode = key;
+      const swatch = document.createElement('span');
+      swatch.className = 'fc-look-swatch';
+      swatch.style.filter = PICTURE_SWATCH_FILTERS[key];
+      const label = document.createElement('span');
+      label.className = 'fc-look-name';
+      label.dataset.i18n = `look_${key.replaceAll('-', '_')}`;
+      button.append(swatch, label);
+      looks.append(button);
+    }
+    const sharpness = q('#fcSharpness');
+    SHARPNESS_LABELS.forEach((label, value) => {
+      const button = radioButton();
+      button.dataset.value = String(value);
+      button.dataset.i18n = label;
+      sharpness.append(button);
+    });
+    const peak = q('#fcHdrPeak');
+    for (const value of Profiles.HDR_PEAKS) {
+      const button = radioButton();
+      button.dataset.value = String(value);
+      button.textContent = `${value}×`;
+      peak.append(button);
+    }
     this.clip.appendChild(panel);
     this.panel = panel;
     this.enhanceCustomSelects(panel);
-    const q = id => panel.querySelector(id);
     const set = values => this.settings.set(values);
     this.syncPanel();
     this.loadProfiles().catch(e => this.log('profiles', e));
@@ -637,8 +719,13 @@ export class Controls {
       ? set({ fpsLimit: this.fpsLimitFromSlider(slider) })
       : set({ targetFps: slider.value });
     q('#fcFG').onchange = e => set({ fg: e.currentTarget.checked });
+    q('#fcAutoStart').onchange = e => set({ autoStart: e.currentTarget.checked });
     q('#fcSR').onchange = e => set({ sr: e.currentTarget.checked });
     q('#fcHDR').onchange = e => set({ hdr: e.currentTarget.checked });
+    q('#fcHdrPeak').onclick = e => {
+      const option = e.target.closest('button');
+      if (option) set({ hdrPeak: Number(option.dataset.value) });
+    };
     q('#fcLooks').onclick = e => {
       const look = e.target.closest('.fc-look');
       if (look) set({ pictureMode: look.dataset.mode });
@@ -651,6 +738,7 @@ export class Controls {
     q('#fcWatermark').onchange = e => set({ showWatermark: e.currentTarget.checked });
     q('#fcWarnings').onchange = e => set({ showWarnings: e.currentTarget.checked });
     q('#fcRes').onchange = e => set({ res: Number(e.currentTarget.value) });
+    q('#fcMaxRes').onchange = e => set({ maxRes: Number(e.currentTarget.value) });
   }
 
   syncPanel() {
@@ -665,12 +753,16 @@ export class Controls {
     }
     const factor = panel.querySelector('#fcFactor');
     const resolution = panel.querySelector('#fcRes');
+    const maxResolution = panel.querySelector('#fcMaxRes');
     factor.value = String(cfg.factor);
     this.syncCustomSelect(factor);
     this.syncRateSlider();
     resolution.value = String(cfg.res);
     this.syncCustomSelect(resolution);
+    maxResolution.value = String(cfg.maxRes);
+    this.syncCustomSelect(maxResolution);
     panel.querySelector('#fcFG').checked = cfg.fg;
+    panel.querySelector('#fcAutoStart').checked = cfg.autoStart;
     panel.querySelector('#fcSR').checked = cfg.sr;
     panel.querySelector('#fcShowFps').checked = cfg.showFps;
     panel.querySelector('#fcWatermark').checked = cfg.showWatermark;
@@ -678,6 +770,15 @@ export class Controls {
     const hdr = panel.querySelector('#fcHDR');
     hdr.checked = cfg.hdr;
     if (!this.host.hdrSupported()) { hdr.disabled = true; hdr.style.opacity = '.35'; }
+    for (const option of panel.querySelectorAll('#fcHdrPeak button')) {
+      option.setAttribute('aria-checked', String(Number(option.dataset.value) === cfg.hdrPeak));
+    }
+    panel.querySelector('#fcHdrPeakRow').hidden = !(cfg.hdr && this.host.hdrSupported());
+    const levels = panel.querySelector('#fcHdrLevels');
+    if (cfg.hdr && levels.hidden && !this.levelsPending) {
+      this.levelsPending = true;
+      this.host.drawHdrLevels(levels).then(drawn => { levels.hidden = !drawn; this.levelsPending = false; });
+    }
     this.syncProfileSelection();
   }
 
@@ -701,7 +802,7 @@ export class Controls {
       ? this.fpsLimitFromSlider(input)
       : Profiles.sanitizeTargetFps(input.value, cfg.targetFps);
     const output = this.panel.querySelector('#fcTargetFpsValue');
-    const label = value === null ? 'Unlimited' : `${Number(value.toFixed(2))} FPS`;
+    const label = value === null ? t('unlimited') : t('fps_value', { rate: Number(value.toFixed(2)) });
     if (output) output.value = label;
     input.setAttribute('aria-valuetext', label);
     const min = Number.isFinite(Number(input.min)) ? Number(input.min) : 2;
@@ -734,25 +835,25 @@ export class Controls {
     const scale = this.panel.querySelector('#fcRateSliderScale');
     const presets = Profiles.FPS_LIMIT_PRESETS;
     if (cfg.factor === 'auto') {
-      title.textContent = 'FPS limit';
-      hint.textContent = 'Common rates · Auto may run lower';
+      title.textContent = t('fps_limit');
+      hint.textContent = t('auto_limit_short_hint');
       input.min = '0';
       input.max = String(presets.length - 1);
       input.step = '1';
       input.value = String(Profiles.fpsLimitPresetIndex(cfg.fpsLimit));
-      input.setAttribute('aria-label', 'FPS limit');
+      input.setAttribute('aria-label', t('fps_limit'));
       this.renderRateScale(scale, [15, 60, 120, 240, null].map(value => ({
         label: value === null ? '∞' : String(value),
         position: Profiles.fpsLimitPresetIndex(value) / (presets.length - 1) * 100,
       })));
     } else {
-      title.textContent = 'Custom FPS';
-      hint.textContent = 'Exact target · minimum 2× source';
+      title.textContent = t('custom_fps');
+      hint.textContent = t('target_short_hint');
       input.min = '2';
       input.max = '1000';
       input.step = '0.01';
       input.value = String(cfg.targetFps);
-      input.setAttribute('aria-label', 'Custom FPS');
+      input.setAttribute('aria-label', t('custom_fps'));
       this.renderRateScale(scale, [
         { label: '2', position: 0 },
         { label: '500', position: 49.9 },
@@ -776,12 +877,14 @@ export class Controls {
     if (!select || !this.profileStore) return;
     const current = document.createElement('option');
     current.value = '';
-    current.textContent = 'Current settings';
+    current.dataset.i18n = 'current_settings';
+    current.textContent = t('current_settings');
     const children = [current];
     const profiles = Profiles.profileList(this.profileStore);
     if (profiles.length) {
       const group = document.createElement('optgroup');
-      group.label = 'My profiles';
+      group.dataset.i18nLabel = 'my_profiles';
+      group.label = t('my_profiles');
       for (const profile of profiles) {
         const option = document.createElement('option');
         option.value = profile.id;
@@ -813,7 +916,8 @@ export class Controls {
       this.profileStore = null;
       if (select) {
         const unavailable = document.createElement('option');
-        unavailable.textContent = 'Profiles unavailable';
+        unavailable.dataset.i18n = 'profiles_unavailable';
+        unavailable.textContent = t('profiles_unavailable');
         select.replaceChildren(unavailable);
         select.disabled = true;
         this.rebuildCustomSelect(select);
@@ -933,9 +1037,13 @@ export class Controls {
     this.syncCustomSelect(select);
   }
 
+  customSelectLabel(select) {
+    return select.closest('.fc-row')?.querySelector(':scope > span')?.childNodes[0]?.textContent?.trim() || t('choose_option');
+  }
+
   enhanceCustomSelect(select, index) {
     if (this.customSelects.has(select)) return;
-    const label = select.closest('.fc-row')?.querySelector(':scope > span')?.childNodes[0]?.textContent?.trim() || 'Choose an option';
+    const label = this.customSelectLabel(select);
     const root = document.createElement('div');
     const trigger = document.createElement('button');
     const value = document.createElement('span');

@@ -38,10 +38,11 @@ export const tuneStore = {
 
 // The kernels the extension's configurations compile (realtime at 720p and 1080p, the 720 rung, cadence smoothing with
 // its composite), recorded with engine 0.1.3; what a device compiles beyond them is remembered in kernelStore.
-const DEFAULT_KERNELS = ['avgpool', 'binary', 'blendmix', 'chcopy', 'classify', 'convex', 'film', 'gm_box_h', 'gm_box_v',
-  'gm_composite', 'gm_cost', 'gm_fit_reduce', 'gm_fit_solve', 'gm_mask', 'gm_select', 'gm_stats', 'gm_trust', 'grad',
-  'interp', 'keep_static', 'keep_static_age', 'keep_static_age_tex', 'luma', 'render_static', 'render_tex', 'sad',
-  'skreduce', 'tconv', 'tconv32', 'tex_down', 'tex_in', 'tex_out', 'unary', 'warp'];
+const DEFAULT_KERNELS = ['age_tiles', 'avgpool', 'binary', 'blendmix', 'chcopy', 'classify', 'classify_cells',
+  'classify_move', 'classify_sum', 'convex', 'film', 'gm_box_h', 'gm_box_v', 'gm_composite', 'gm_cost', 'gm_fit_reduce',
+  'gm_fit_solve', 'gm_mask', 'gm_select', 'gm_stats', 'gm_trust', 'grad', 'interp', 'keep_static', 'keep_static_age',
+  'keep_static_age_tex', 'luma', 'render_static', 'render_tex', 'sad', 'skreduce', 'tconv', 'tconv32', 'tex_down',
+  'tex_in', 'tex_out', 'unary', 'warp'];
 // Kernels compiled per animation frame: Chrome compiles in the process that composites the page, about 20 ms a kernel
 // on a site whose shader cache is cold (the cache is per site), so a stream's worth at once froze the video for a second.
 const KERNELS_PER_FRAME = 2;
@@ -71,7 +72,7 @@ const nextFrame = () => new Promise(resolve => {
 });
 
 export async function loadEngine(urls) {
-  const [mod, adapters] = await Promise.all([import(urls.module), import(urls.adapters)]);
+  const [mod, adapters] = await Promise.all([import('../engine/flyhigh_web.js'), import('../engine/adapters.js')]);
   try {
     await mod.default();
   } catch (e) {
@@ -155,7 +156,7 @@ export class EngineBackend {
       mode: spec.video ? 'video' : 'realtime',
       cadence: spec.video,
       sceneCut: { threshold: SCENE_CUT },
-      heldFrames: spec.anime ? HELD_FRAMES : null,
+      heldFrames: spec.held ? HELD_FRAMES : null,
       inputs: INPUT_SLOTS,
       outputs: OUTPUT_SLOTS,
     };
@@ -170,8 +171,13 @@ export class EngineBackend {
     return this.engine.stream(this.model, this.sessionOptions(spec), this.streamOptions(spec));
   }
 
+  // setOptions replaces all options, so every update must carry these too
+  pacerDefaults() {
+    return this.adapters.pacerDefaults();
+  }
+
   createPacer(options) {
-    return new this.mod.FhPacer({ ...this.adapters.pacerDefaults(), ...options });
+    return new this.mod.FhPacer(options);
   }
 
   async autotune(spec) {
@@ -190,10 +196,10 @@ export class EngineBackend {
   // Compiles the remembered kernels before the stream opens. The browser first compiles all of them at once with
   // createComputePipelineAsync (in parallel, off the thread that composites the page: a cold site takes about 0.5 s
   // instead of about 2 s one by one); the engine's own creation, a few per frame, then finds them in the browser's
-  // cache.
-  async precompile() {
+  // cache. Firefox compiles them one by one and keeps no such cache: there they cost 2 s of a 7.5 s start.
+  async precompile(onProgress = () => {}) {
     const names = await kernelStore.load();
-    if (this.engine.kernelSource) {
+    if (this.engine.kernelSource && !this.adapters.FIREFOX) {
       await Promise.all(names.map(name => {
         const k = this.engine.kernelSource(name);
         if (!k) return null;
@@ -204,6 +210,7 @@ export class EngineBackend {
     }
     for (let i = 0; i < names.length; i += KERNELS_PER_FRAME) {
       if (this.freed) return;
+      onProgress(i, names.length);
       if (this.engine.precompile(names.slice(i, i + KERNELS_PER_FRAME))) {
         await this.device.queue.onSubmittedWorkDone();
         await nextFrame();

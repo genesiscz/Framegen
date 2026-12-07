@@ -9,15 +9,17 @@ import { Subtitles } from './ui/subtitles.js';
 import { ControlBar, CompareSplit } from './ui/bar.js';
 import { Controls, pointInsideRect } from './ui/controls.js';
 import { svgIcon } from './ui/icons.js';
-import { usesSiteControls, inFeed, keepTwitchControlsAboveOverlay, biggestVideo } from './sites.js';
+import { usesSiteControls, inFeed, keepTwitchControlsAboveOverlay, biggestVideo, autoStartEligible } from './sites.js';
 import { installBenchBridge, benchToken } from './bench.js';
 import { watchKickDvr } from './kick-dvr.js';
+import { initLanguage, onLanguageChange, t } from './i18n.js';
 
 export const VERSION = chrome.runtime.getManifest().version;
 // When this tab loaded the code: the popup tells a tab that runs older code than the folder holds.
 const LOADED_AT = Date.now();
 
-export function boot() {
+export async function boot() {
+  await initLanguage();
   const bench = benchToken();
   const settings = createSettings({ live: !bench, log });
   const overlay = new Overlay({ log });
@@ -28,7 +30,28 @@ export function boot() {
   let bar = null;
   let split = null;
   let toggling = false;
+  let settingsReady = !!bench;
   let hoverVideo = null, hoverScanAt = -1e9, mouseMoveAt = -1e9, preloadFailedAt = -1e9;
+  let autoStartTimer = null;
+  let lastAutoPollAt = 0;
+
+  // Per-(video, url, src) guards so manually stopping or hitting an unreadable video stays quiet until navigation/source change.
+  const suppressedVideos = new WeakMap();
+  const autoFailedVideos = new WeakMap();
+  const videoKey = video => `${location.href}\0${video.currentSrc || video.src || ''}`;
+  const isGuarded = (map, video) => {
+    const saved = map.get(video);
+    if (!saved) return false;
+    if (saved !== videoKey(video)) { map.delete(video); return false; }
+    return true;
+  };
+  const suppressAutoStart = video => { if (video) suppressedVideos.set(video, videoKey(video)); };
+  const markAutoFailed = video => { if (video) autoFailedVideos.set(video, videoKey(video)); };
+  const clearAutoStartGuards = video => {
+    if (!video) return;
+    suppressedVideos.delete(video);
+    autoFailedVideos.delete(video);
+  };
 
   const activeVideo = () => (player.isRunning() ? player.video : hoverVideo);
 
@@ -41,9 +64,17 @@ export function boot() {
       onStateChange: running => controls?.setActive(running),
       onPreparing: on => controls?.setPreparing(on),
       onStatus: () => { if (controls?.isPanelOpen()) controls.updateStatus(); },
-      onVideoGone: () => { if (inFeed()) reattach(); },
+      onVideoGone: () => {
+        if (inFeed()) reattach();
+        else if (settings.cfg.autoStart) scheduleAutoStart(250);
+      },
       onUiTick: (now, rect) => uiTick(now, rect),
     },
+  });
+  onLanguageChange(() => {
+    controls?.localize();
+    bar?.localize();
+    split?.localize();
   });
 
   // ---------- the UI tick (15 Hz from the player's display loop) ----------
@@ -57,7 +88,7 @@ export function boot() {
       bar.hide();
     }
     bar.update();
-    notices.layout(rect, { hud: cfg.debug || cfg.showFps, watermark: cfg.showWatermark });
+    notices.layout(rect, { hud: cfg.showFps || player.isPreparing, watermark: cfg.showWatermark });
     notices.warn(player.warningText(player.report()), now, rect, cfg.showWarnings);
     if (controls.isVisible()) controls.place(rect, video);
     split.layout(rect, cfg.compare);
@@ -74,25 +105,27 @@ export function boot() {
         onOpenAdvanced: () => openAdvancedSettings(),
         activeVideo,
         hdrSupported: () => player.sys.hdrOk,
+        drawHdrLevels: canvas => player.drawHdrLevels(canvas),
         statusLines: () => player.statusLines(),
       },
     });
     controls.inject();
     bar = new ControlBar({ video: () => player.video, log,
       onReveal: ms => controls.revealFor(ms),
-      onFlash: symbol => { if (player.video) notices.flash(symbol, player.video.getBoundingClientRect()); } });
+      onFlash: icon => { if (player.video) notices.flash(icon, player.video.getBoundingClientRect()); } });
     bar.ensure();
     split = new CompareSplit({ video: () => player.video });
     overlay.onClick = () => { if (player.video?.controls) bar.togglePlay(); };
     overlay.onDblClick = () => { if (player.video?.controls) bar.toggleFullscreen(); };
     notices.mount(document.body);
+    if (document.fullscreenElement) reparentUI();
     settings.onProfilesChange(store => controls.loadProfiles(store).catch(e => log('profile sync', e)));
   }
 
   async function openAdvancedSettings() {
     // after the extension was updated or reloaded, the script already in a page has lost it: nothing it asks for can
     // be answered until the page is loaded again, so say that instead of doing nothing
-    if (!chrome.runtime?.id) { controls?.setAdvancedLabel('Reload the page: Framegen was updated'); return; }
+    if (!chrome.runtime?.id) { controls?.setAdvancedLabel('reload_updated'); return; }
     try {
       const response = await chrome.runtime.sendMessage({ type: 'fcOpenOptions' });
       if (!response?.ok) throw new Error(response?.error || 'Could not open settings');
@@ -100,7 +133,7 @@ export function boot() {
       try { await chrome.runtime.openOptionsPage(); }
       catch (directError) {
         log('open settings', directError || messageError);
-        controls?.setAdvancedLabel(chrome.runtime?.id ? 'Open settings from the toolbar icon' : 'Reload the page: Framegen was updated');
+        controls?.setAdvancedLabel(chrome.runtime?.id ? 'settings_from_toolbar' : 'reload_updated');
       }
     }
   }
@@ -108,17 +141,22 @@ export function boot() {
   async function toggle() {
     if (toggling) return;
     // after the extension was updated or reloaded, the script already in a page cannot load the engine any more
-    if (!chrome.runtime?.id) { notices.showCritical('Framegen was updated: reload the page'); return; }
+    if (!chrome.runtime?.id) { notices.showCritical(t('reload_updated')); return; }
     if (!controls) injectUI();
     toggling = true;
     try {
-      if (player.isRunning()) { player.stop(); return; }
+      if (player.isRunning()) {
+        if (player.video) suppressAutoStart(player.video);
+        player.stop();
+        return;
+      }
       const video = biggestVideo();
-      if (!video) { notices.showCritical('Framegen: no video found'); return; }
+      if (!video) { notices.showCritical(t('no_video')); return; }
+      clearAutoStartGuards(video);
       try { await player.start(video); }
       catch (e) {
         player.preparing(false);
-        notices.showCritical('Framegen error: ' + (e?.message || e));
+        notices.showCritical(t('framegen_error', { detail: e?.message || e }));
         if (!player.blocked) log(e);
         // kept on disk: "unreachable" on screen says nothing, the stack and the video say where the engine stopped
         try {
@@ -128,6 +166,36 @@ export function boot() {
         } catch { /* storage unavailable in this frame */ }
       }
     } finally { toggling = false; }
+  }
+
+  // ---------- auto-start on video playback ----------
+  async function tryAutoStart() {
+    if (bench || !settingsReady || !settings.cfg.autoStart) return;
+    if (toggling || player.isRunning() || player.isPreparing || player.blocked || document.hidden) return;
+    const video = biggestVideo();
+    if (!video || !autoStartEligible(video)) return;
+    if (isGuarded(suppressedVideos, video) || isGuarded(autoFailedVideos, video)) return;
+    if (!controls) injectUI();
+    toggling = true;
+    try {
+      await player.start(video);
+    } catch (e) {
+      player.preparing(false);
+      markAutoFailed(video);
+      if (!player.blocked) log('auto-start', e);
+    } finally {
+      toggling = false;
+    }
+  }
+
+  function scheduleAutoStart(delayMs = 150) {
+    if (bench || !settingsReady || !settings.cfg.autoStart || document.hidden) return;
+    if (player.isRunning() || player.isPreparing || player.blocked) return;
+    if (autoStartTimer !== null) clearTimeout(autoStartTimer);
+    autoStartTimer = setTimeout(() => {
+      autoStartTimer = null;
+      tryAutoStart();
+    }, delayMs);
   }
 
   // Fullscreen renders in the browser's top layer: anything not inside the fullscreen element is invisible there.
@@ -178,6 +246,17 @@ export function boot() {
     }
   }, { passive: true });
 
+  // Capture playback events from any <video> (including dynamically mounted ones) without keeping a DOM observer alive.
+  const onVideoPlaybackEvent = event => {
+    if (event.target?.tagName === 'VIDEO') scheduleAutoStart(150);
+  };
+  document.addEventListener('playing', onVideoPlaybackEvent, true);
+  document.addEventListener('loadeddata', onVideoPlaybackEvent, true);
+  document.addEventListener('volumechange', onVideoPlaybackEvent, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleAutoStart(200);
+  });
+
   // ---------- navigation ----------
   let reattachSeq = 0;
   function reattach() {
@@ -201,10 +280,17 @@ export function boot() {
     // except inside feeds, where the enable carries to the next clip.
     if (location.href !== pageHref) {
       pageHref = location.href;
-      if (player.isRunning()) {
+      const wasRunning = player.isRunning();
+      if (wasRunning) {
         player.stop();
         if (inFeed()) reattach();
       }
+      if (settings.cfg.autoStart && !(wasRunning && inFeed())) scheduleAutoStart(300);
+    }
+    const now = performance.now();
+    if (settingsReady && settings.cfg.autoStart && !player.isRunning() && !toggling && !document.hidden && now - lastAutoPollAt >= 1000) {
+      lastAutoPollAt = now;
+      tryAutoStart();
     }
     if (!controls) return;
     if (controls.isPanelOpen()) {
@@ -213,7 +299,7 @@ export function boot() {
       return;
     }
     if (controls.isVisible()) controls.schedulePlacement();
-    if (performance.now() > controls.revealUntil) {
+    if (now > controls.revealUntil) {
       controls.blurFocus();
       controls.setPanelOpen(false);
       controls.setVisible(false);
@@ -231,7 +317,15 @@ export function boot() {
   // ---------- settings ----------
   settings.onChange(({ changed }) => {
     controls?.syncPanel();
+    // Debug is a readout on the same plate as the FPS counter: switching it on shows the plate, so the
+    // setting can never be invisible, and switching the counter off always takes the plate away
+    if (changed.has('debug') && settings.cfg.debug && !settings.cfg.showFps) settings.set({ showFps: true });
     player.applySettings(changed);
+    if (changed.has('autoStart') && settings.cfg.autoStart) {
+      const v = biggestVideo();
+      if (v) clearAutoStartGuards(v);
+      scheduleAutoStart(100);
+    }
   });
 
   // ---------- the toolbar popup ----------
@@ -242,8 +336,11 @@ export function boot() {
       if (msg?.type === 'fcStatus') {
         const v = player.video || biggestVideo();
         const respond = async () => {
-          await player.probeAdapter();
-          try { sendResponse({ version: VERSION, loadedAt: LOADED_AT, hasVideo: !!v, ...player.status() }); } catch { /* popup closed */ }
+          const hasAdapter = await player.probeAdapter();
+          const { gpu, integrated } = player.sys;
+          try {
+            sendResponse({ hasAdapter, gpu, integrated, blocked: !!player.blocked, version: VERSION, loadedAt: LOADED_AT });
+          } catch { /* popup closed */ }
         };
         if (player.isRunning()) respond();
         else setTimeout(respond, v ? 120 : 250);
@@ -267,6 +364,12 @@ export function boot() {
   };
   mount();
   if (!controls) observer.observe(document.documentElement, { childList: true, subtree: true });
+  if (!bench) {
+    settings.ready.then(() => {
+      settingsReady = true;
+      scheduleAutoStart(150);
+    });
+  }
   if (bench) installBenchBridge({ token: bench, settings, player, version: VERSION, start: toggle, biggestVideo });
   window.__framegenDiagnostics = () => player.status();
   window.addEventListener('pagehide', () => { if (player.isRunning()) player.stop(); });
