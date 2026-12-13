@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
+import { placeToResume, positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
 
 const url = 'https://kick.com/somebody';
 // the recorded case: 6 h 31 min into a rewound live stream, a quality change, the new source plays from 0.03 s
@@ -34,8 +34,11 @@ test('another video is never seeked into', () => {
   assert.equal(positionToRestore(before, { url, duration: 40000, position: 0 }), null);
 });
 
-function watchFixture(t) {
+const NOW = 1_800_000_000_000;
+
+function watchFixture(t, { storage } = {}) {
   const handlers = new Map();
+  const keys = [];
   let now = 0;
   class Video {
     constructor(currentTime) { this.currentTime = currentTime; }
@@ -45,24 +48,28 @@ function watchFixture(t) {
     offsetWidth = 640;
     readyState = 4;
   }
-  const originals = { document: globalThis.document, location: globalThis.location, HTMLVideoElement: globalThis.HTMLVideoElement };
+  const originals = { document: globalThis.document, location: globalThis.location, HTMLVideoElement: globalThis.HTMLVideoElement, KeyboardEvent: globalThis.KeyboardEvent };
   t.after(() => Object.assign(globalThis, originals));
   const location = { href: url };
   Object.assign(globalThis, {
     location,
     HTMLVideoElement: Video,
+    KeyboardEvent: class { constructor(type, init) { Object.assign(this, init, { type }); } },
     document: {
-      addEventListener: (name, handler) => handlers.set(name, handler),
+      addEventListener: (name, handler) => handlers.set(name, [...(handlers.get(name) || []), handler]),
+      body: { dispatchEvent: e => keys.push(e) },
       createElement: () => ({ style: {} }),
       documentElement: { appendChild() {} },
     },
   });
   t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => NOW + now);
   t.mock.method(globalThis, 'setTimeout', () => {});
-  watchKickDvr();
+  watchKickDvr({ storage });
   return {
     Video,
-    dispatch: (name, target) => handlers.get(name)({ target }),
+    keys,
+    dispatch: (name, target, extra = {}) => { for (const handler of handlers.get(name) || []) handler({ target, type: name, ...extra }); },
     advance: ms => { now += ms; },
     location,
   };
@@ -170,4 +177,73 @@ test('another playing video on the page does not cancel the restore', t => {
   dispatch('seeking', badge);
   dispatch('playing', video);
   assert.equal(video.currentTime, 80);
+});
+
+// ---- the place across a reload ----
+const kept = { url, duration: 14000, position: 9000, rate: 1.5, at: NOW - 60_000 };
+
+test('the kept place is resumed in the same stream, which grew meanwhile', () => {
+  assert.equal(placeToResume(kept, { url, duration: 14070 }, NOW), 9000);
+});
+
+test('a kept place is dropped for another stream, another channel, or after six hours', () => {
+  assert.equal(placeToResume(kept, { url, duration: 600 }, NOW), null);
+  assert.equal(placeToResume(kept, { url: 'https://kick.com/another-channel', duration: 14070 }, NOW), null);
+  assert.equal(placeToResume(kept, { url, duration: 40000 }, NOW), null);
+  assert.equal(placeToResume({ ...kept, at: NOW - 7 * 3600_000 }, { url, duration: 14070 }, NOW), null);
+});
+
+const memoryStorage = (entries = {}) => {
+  const map = new Map(Object.entries(entries));
+  return { getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k), map };
+};
+
+test('a playing recording keeps its place in the tab storage', t => {
+  const storage = memoryStorage();
+  const { Video, dispatch } = watchFixture(t, { storage });
+  const video = new Video(9000);
+  video.duration = 14000;
+  dispatch('timeupdate', video);
+  const place = JSON.parse(storage.map.get('framegen.kickPlace'));
+  assert.equal(place.position, 9000);
+  assert.equal(place.url, url);
+});
+
+test('after a reload the live page opens the recording and goes back to the kept place', t => {
+  const storage = memoryStorage({ 'framegen.kickPlace': JSON.stringify(kept) });
+  const { Video, dispatch, keys } = watchFixture(t, { storage });
+  const video = new Video(3);
+  video.duration = Infinity;
+  dispatch('playing', video);
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].key, 'ArrowLeft');
+  // Kick's answer to the key: the recording, 5 s behind live
+  video.duration = 14070;
+  video.currentTime = 14065;
+  dispatch('timeupdate', video);
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 9000);
+  assert.equal(video.playbackRate, 1.5);
+});
+
+test('a key or a click of the viewer before that drops the kept place', t => {
+  const storage = memoryStorage({ 'framegen.kickPlace': JSON.stringify(kept) });
+  const { Video, dispatch, keys } = watchFixture(t, { storage });
+  dispatch('keydown', {}, { isTrusted: true });
+  const video = new Video(3);
+  video.duration = Infinity;
+  dispatch('playing', video);
+  assert.equal(keys.length, 0);
+});
+
+test('going back to live forgets the kept place', t => {
+  const storage = memoryStorage();
+  const { Video, dispatch } = watchFixture(t, { storage });
+  const video = new Video(9000);
+  video.duration = 14000;
+  dispatch('timeupdate', video);
+  assert.ok(storage.map.has('framegen.kickPlace'));
+  video.duration = Infinity;
+  dispatch('playing', video);
+  assert.equal(storage.map.has('framegen.kickPlace'), false);
 });

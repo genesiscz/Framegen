@@ -695,6 +695,9 @@
   "kick_rewind": {
     "message": "Kickが配信を最初から再開したため、{time}の位置に戻しました"
   },
+  "kick_resume": {
+    "message": "再読み込み前の位置に戻りました: {time}"
+  },
   "factor_2": {
     "message": "元動画の2倍"
   },

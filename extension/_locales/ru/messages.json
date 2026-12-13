@@ -695,6 +695,9 @@
   "kick_rewind": {
     "message": "Kick запустил эфир сначала. Возврат к отметке {time}."
   },
+  "kick_resume": {
+    "message": "Возврат к месту до перезагрузки: {time}"
+  },
   "factor_2": {
     "message": "2× от исходной"
   },

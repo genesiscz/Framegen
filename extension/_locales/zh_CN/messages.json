@@ -695,6 +695,9 @@
   "kick_rewind": {
     "message": "Kick 从头重新加载了直播，已恢复到 {time}"
   },
+  "kick_resume": {
+    "message": "已回到重新加载前的位置：{time}"
+  },
   "factor_2": {
     "message": "源帧率的 2 倍"
   },
