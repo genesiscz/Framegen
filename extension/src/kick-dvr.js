@@ -12,7 +12,6 @@ import { t } from './i18n.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
 const MIN_POSITION_S = 30;    // below this there is nothing worth restoring
-const MAX_GROWTH_S = 900;     // a live recording grows while it is rebuilt; another video does not match
 const RESTORE_WINDOW_MS = 10_000;
 const PLACE_KEY = 'framegen.kickPlace';
 const PLACE_SAVE_MS = 2000;          // how often the place of a playing recording is written down
@@ -26,8 +25,9 @@ export function positionToRestore(before, after) {
   if (!Number.isFinite(before.duration) || !Number.isFinite(after.duration)) return null;   // live on either side
   if (before.position < MIN_POSITION_S || before.position > before.duration - 2) return null; // the start, or the end
   if (after.position >= NEAR_START_S) return null;                                           // the player kept the place
-  const growth = after.duration - before.duration;
-  if (growth < -1 || growth > MAX_GROWTH_S) return null;                                     // not the same recording
+  // Kick keeps the length of the recording from the moment of the rewind; a rebuilt source has the length of the
+  // stream at that time, so it is longer by the time since the rewind. Only a shorter one is another recording.
+  if (after.duration - before.duration < -1) return null;
   return before.position;
 }
 
@@ -39,8 +39,7 @@ export function placeToResume(saved, after, now) {
   const age = now - saved.at;
   if (!(age >= 0 && age < RESUME_MAX_AGE_MS)) return null;                    // from another evening
   if (saved.position < MIN_POSITION_S || saved.position > after.duration - 2) return null;
-  const growth = after.duration - saved.duration;
-  if (growth < -1 || growth > age / 1000 + MAX_GROWTH_S) return null;          // another stream on the same channel
+  if (after.duration - saved.duration < -1) return null;                       // a shorter recording: another stream
   return saved.position;
 }
 

@@ -31,7 +31,11 @@ test('a viewer who went to the start, or watched to the end, is left there', () 
 test('another video is never seeked into', () => {
   assert.equal(positionToRestore(before, { url: 'https://kick.com/somebody/videos/1', duration: 23738.3, position: 0 }), null);
   assert.equal(positionToRestore(before, { url, duration: 900, position: 0 }), null);
-  assert.equal(positionToRestore(before, { url, duration: 40000, position: 0 }), null);
+});
+
+// measured 2026-12-13 on kick.com/haiset: rewound at 23:25, the recording stayed 13600 s long while the stream went on
+test('a rebuild long after the rewind still goes back, though the new recording is much longer', () => {
+  assert.equal(positionToRestore({ url, duration: 13600, position: 10057 }, { url, duration: 16900, position: 0.03 }), 10057);
 });
 
 const NOW = 1_800_000_000_000;
@@ -189,7 +193,7 @@ test('the kept place is resumed in the same stream, which grew meanwhile', () =>
 test('a kept place is dropped for another stream, another channel, or after six hours', () => {
   assert.equal(placeToResume(kept, { url, duration: 600 }, NOW), null);
   assert.equal(placeToResume(kept, { url: 'https://kick.com/another-channel', duration: 14070 }, NOW), null);
-  assert.equal(placeToResume(kept, { url, duration: 40000 }, NOW), null);
+  assert.equal(placeToResume(kept, { url, duration: 13000 }, NOW), null);
   assert.equal(placeToResume({ ...kept, at: NOW - 7 * 3600_000 }, { url, duration: 14070 }, NOW), null);
 });
 
