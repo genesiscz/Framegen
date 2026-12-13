@@ -40,31 +40,35 @@ function toast(text) {
 }
 
 export function watchKickDvr({ log = () => {} } = {}) {
-  let last = null;      // the playing recording: { video, url, duration, position, rate }
-  let pending = null;   // `last` at the moment its source was torn down, with an expiry
+  // Kept per video: other videos play beside the player (Kick's looping rewards animation, 192x152), and their events
+  // must not replace or cancel what the player's own video is waiting for.
+  const last = new WeakMap();      // video -> its playing recording: { url, duration, position, rate }
+  const pending = new WeakMap();   // video -> `last` at the moment its source was torn down, with an expiry
   const main = v => v instanceof HTMLVideoElement && v.offsetWidth > 100;
   const snapshot = video => ({
-    video, url: location.href, duration: video.duration, position: video.currentTime, rate: video.playbackRate,
+    url: location.href, duration: video.duration, position: video.currentTime, rate: video.playbackRate,
   });
   const discardStale = video => {
-    if (pending && (pending.video !== video || pending.url !== location.href || performance.now() >= pending.expires)) {
-      pending = null;
-    }
+    const p = pending.get(video);
+    if (p && (p.url !== location.href || performance.now() >= p.expires)) pending.delete(video);
   };
   const note = e => {
     const v = e.target;
     if (!main(v)) return;
     discardStale(v);
-    if (!pending) last = Number.isFinite(v.duration) && v.duration > 0 ? snapshot(v) : null;
+    if (pending.has(v)) return;
+    if (Number.isFinite(v.duration) && v.duration > 0) last.set(v, snapshot(v));
+    else last.delete(v);
   };
   const settle = e => {
     const v = e.target;
     if (!main(v)) return;
     discardStale(v);
-    if (!pending || v.readyState < 1) return;
-    const to = positionToRestore(pending, snapshot(v));
-    const { rate } = pending;
-    pending = null;
+    const p = pending.get(v);
+    if (!p || v.readyState < 1) return;
+    const to = positionToRestore(p, snapshot(v));
+    const { rate } = p;
+    pending.delete(v);
     if (to === null) return;
     v.currentTime = to;
     // only a speed the reset left behind is replaced: one that was chosen since then stays
@@ -75,9 +79,10 @@ export function watchKickDvr({ log = () => {} } = {}) {
   };
   for (const type of ['timeupdate', 'seeking']) document.addEventListener(type, note, true);
   document.addEventListener('emptied', e => {
-    if (e.target !== last?.video) return;
-    if (last.url === location.href) pending = { ...last, expires: performance.now() + RESTORE_WINDOW_MS };
-    last = null;
+    const l = last.get(e.target);
+    if (!l) return;
+    if (l.url === location.href) pending.set(e.target, { ...l, expires: performance.now() + RESTORE_WINDOW_MS });
+    last.delete(e.target);
   }, true);
   for (const type of ['seeked', 'playing']) document.addEventListener(type, settle, true);
 }

@@ -149,3 +149,25 @@ test('a player that kept the place keeps the speed it set', t => {
   dispatch('playing', video);
   assert.equal(video.playbackRate, 1);
 });
+
+// Kick's rewards animation (rewards/christmas-2612/idle.webm, 192x152, 4 s, looping) plays beside the player
+test('another playing video on the page does not cancel the restore', t => {
+  const { Video, dispatch } = watchFixture(t);
+  const video = new Video(67);
+  const badge = new Video(1.5);
+  badge.duration = 4;
+  badge.offsetWidth = 192;
+  dispatch('timeupdate', video);
+  dispatch('timeupdate', badge);
+  rebuild(dispatch, video);
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 67);
+
+  video.currentTime = 80;
+  dispatch('timeupdate', video);
+  rebuild(dispatch, video);
+  dispatch('timeupdate', badge);
+  dispatch('seeking', badge);
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 80);
+});
