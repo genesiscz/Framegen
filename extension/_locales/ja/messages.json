@@ -698,6 +698,9 @@
   "kick_resume": {
     "message": "再読み込み前の位置に戻りました: {time}"
   },
+  "kick_live_end": {
+    "message": "録画の終わりで Kick がライブに切り替わりました。{time} に戻りました"
+  },
   "factor_2": {
     "message": "元動画の2倍"
   },

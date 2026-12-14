@@ -698,6 +698,9 @@
   "kick_resume": {
     "message": "已回到重新加载前的位置：{time}"
   },
+  "kick_live_end": {
+    "message": "Kick 在录像结尾跳到了直播。已回到 {time}"
+  },
   "factor_2": {
     "message": "源帧率的 2 倍"
   },

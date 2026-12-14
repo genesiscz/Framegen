@@ -8,6 +8,11 @@
 // A reload of the page also goes back to that place (fork only): Kick starts every page live. The place of a
 // rewound recording is kept in the tab's sessionStorage, which survives a reload; after one, the keeper presses Left
 // once, which makes Kick's player open the recording, and then seeks to the kept place.
+//
+// The end of an old recording (fork only): the length of the recording stays as it was when it opened, and at its end
+// Kick goes live, which skips everything streamed since (58 minutes in a viewer's tab at 1.5x). When the recording
+// is far behind live and the viewer did nothing just before, the keeper opens it again the same way and goes back to
+// the place where it ended, with the speed. A short way behind live, the jump is left to Kick.
 import { t } from './i18n.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
@@ -17,6 +22,8 @@ const PLACE_KEY = 'framegen.kickPlace';
 const PLACE_SAVE_MS = 2000;          // how often the place of a playing recording is written down
 const RESUME_MAX_AGE_MS = 6 * 3600_000;
 const RESUME_WAIT_MS = 15_000;       // how long the recording may take to open after the key
+const MIN_SKIP_S = 120;              // a jump to live at the end of a recording that skips less is left to Kick
+const INPUT_QUIET_MS = 20_000;       // a key or a click this recently: the viewer may want live
 
 /** The position to put back once a rebuilt source plays, or null. `before` is the state when the source was torn
  * down, `after` the state of the new one: { url, duration, position }. */
@@ -43,6 +50,16 @@ export function placeToResume(saved, after, now) {
   return saved.position;
 }
 
+/** The place to open the recording at again after Kick jumped to live at its end, or null. `before` is the state
+ * when the source was torn down: { duration, position }; `lengthAgeMs` how long the recording had that length, which
+ * is about how far live was past its end. */
+export function placeAtLiveJump(before, lengthAgeMs) {
+  if (!before || !Number.isFinite(before.duration) || !Number.isFinite(before.position)) return null;
+  if (before.position < MIN_POSITION_S || before.position < before.duration - 2) return null;   // not at the end
+  if (!(lengthAgeMs >= MIN_SKIP_S * 1000)) return null;                                         // live is close
+  return before.position;
+}
+
 const clock = s => {
   const t = Math.max(0, Math.floor(s)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), sec = t % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(sec).padStart(2, '0');
@@ -64,6 +81,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   // must not replace or cancel what the player's own video is waiting for.
   const last = new WeakMap();      // video -> its playing recording: { url, duration, position, rate }
   const pending = new WeakMap();   // video -> `last` at the moment its source was torn down, with an expiry
+  const lengthAt = new WeakMap();  // video -> { duration, at }: since when its recording has that length
   const main = v => v instanceof HTMLVideoElement && v.offsetWidth > 100;
   const snapshot = video => ({
     url: location.href, duration: video.duration, position: video.currentTime, rate: video.playbackRate,
@@ -83,6 +101,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   let rewindSent = false;  // the key that makes Kick open the recording was pressed
   let recordingSeen = false;
   let savedAt = -Infinity;
+  let lastInputAt = -Infinity;
   const savePlace = v => {
     if (resume || !Number.isFinite(v.duration) || v.currentTime < MIN_POSITION_S) return;
     recordingSeen = true;
@@ -93,25 +112,32 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   };
   const pressRewind = () => {
     rewindSent = true;
+    const r = resume;
     // Kick's own shortcut: Left in a live stream opens the recording 5 s behind live
     try { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37, bubbles: true, cancelable: true })); }
     catch (e) { log('kick: the rewind key failed', e); }
-    setTimeout(() => { if (resume) { log('kick: the recording did not open, the place is dropped'); resume = null; } }, RESUME_WAIT_MS);
+    setTimeout(() => { if (resume === r) { log('kick: the recording did not open, the place is dropped'); resume = null; } }, RESUME_WAIT_MS);
   };
   const resumePlace = v => {
     const to = placeToResume(resume, { url: location.href, duration: v.duration }, Date.now());
-    const { rate } = resume;
+    const { rate, why } = resume;
     resume = null;
     if (to === null) return;
     v.currentTime = to;
     const speedLost = rate && v.playbackRate === v.defaultPlaybackRate && rate !== v.playbackRate;
     if (speedLost) v.playbackRate = rate;
-    log('kick: back to the place from before the reload,', to.toFixed(1), speedLost ? `at ${rate}x` : '');
-    toast(t('kick_resume', { time: clock(to) }) + (speedLost ? `, ${rate}x` : ''));
+    const atEnd = why === 'end';
+    log(atEnd ? 'kick: the player went live at the end of the recording, back to' : 'kick: back to the place from before the reload,',
+      to.toFixed(1), speedLost ? `at ${rate}x` : '');
+    toast(t(atEnd ? 'kick_live_end' : 'kick_resume', { time: clock(to) }) + (speedLost ? `, ${rate}x` : ''));
   };
   // a key or a click of the viewer before the place is back: the viewer decides, not the keeper
   for (const type of ['keydown', 'pointerdown']) {
-    document.addEventListener(type, e => { if (e.isTrusted && resume) { resume = null; log('kick: the viewer acted first, the place is dropped'); } }, true);
+    document.addEventListener(type, e => {
+      if (!e.isTrusted) return;
+      lastInputAt = performance.now();
+      if (resume) { resume = null; log('kick: the viewer acted first, the place is dropped'); }
+    }, true);
   }
 
   const note = e => {
@@ -119,8 +145,11 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     if (!main(v)) return;
     discardStale(v);
     if (pending.has(v)) return;
-    if (Number.isFinite(v.duration) && v.duration > 0) { last.set(v, snapshot(v)); if (e.type === 'timeupdate') savePlace(v); }
-    else last.delete(v);
+    if (Number.isFinite(v.duration) && v.duration > 0) {
+      last.set(v, snapshot(v));
+      if (lengthAt.get(v)?.duration !== v.duration) lengthAt.set(v, { duration: v.duration, at: performance.now() });
+      if (e.type === 'timeupdate') savePlace(v);
+    } else { last.delete(v); lengthAt.delete(v); }
   };
   const settle = e => {
     const v = e.target;
@@ -150,10 +179,20 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   };
   for (const type of ['timeupdate', 'seeking']) document.addEventListener(type, note, true);
   document.addEventListener('emptied', e => {
-    const l = last.get(e.target);
-    if (!l) return;
-    if (l.url === location.href) pending.set(e.target, { ...l, expires: performance.now() + RESTORE_WINDOW_MS });
-    last.delete(e.target);
+    const v = e.target, l = last.get(v), length = lengthAt.get(v);
+    last.delete(v);
+    lengthAt.delete(v);
+    if (!l || l.url !== location.href) return;
+    const now = performance.now();
+    if (length && now - lastInputAt > INPUT_QUIET_MS && placeAtLiveJump(l, now - length.at) !== null) {
+      // Kick goes live now; once live plays, the recording is opened again and the place put back
+      const r = { ...l, at: Date.now(), why: 'end' };
+      resume = r;
+      rewindSent = false;
+      setTimeout(() => { if (resume === r && !rewindSent) resume = null; }, RESUME_WAIT_MS);
+      return;
+    }
+    pending.set(v, { ...l, expires: now + RESTORE_WINDOW_MS });
   }, true);
   for (const type of ['seeked', 'playing']) document.addEventListener(type, settle, true);
 }

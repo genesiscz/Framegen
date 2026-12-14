@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { placeToResume, positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
+import { placeToResume, placeAtLiveJump, positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
 
 const url = 'https://kick.com/somebody';
 // the recorded case: 6 h 31 min into a rewound live stream, a quality change, the new source plays from 0.03 s
@@ -250,4 +250,66 @@ test('going back to live forgets the kept place', t => {
   video.duration = Infinity;
   dispatch('playing', video);
   assert.equal(storage.map.has('framegen.kickPlace'), false);
+});
+
+// ---- the end of an old recording ----
+const ended = { url, duration: 14825, position: 14824.9 };
+
+test('only the end of a recording far behind live is opened again', () => {
+  assert.equal(placeAtLiveJump(ended, 3480_000), 14824.9);
+  assert.equal(placeAtLiveJump(ended, 60_000), null);                            // live is close: Kick skips little
+  assert.equal(placeAtLiveJump({ ...ended, position: 9000 }, 3480_000), null);    // not at the end: "Go to LIVE"
+  assert.equal(placeAtLiveJump({ ...ended, duration: Infinity }, 3480_000), null);
+});
+
+// Kick at the end of the recording: the speed back to 1, the source dropped, then live from its start
+const jumpToLive = (dispatch, video) => {
+  video.currentTime = 14824.9;
+  dispatch('seeking', video);
+  video.playbackRate = 1;
+  dispatch('emptied', video);
+  video.duration = Infinity;
+  video.currentTime = 0.04;
+  dispatch('playing', video);
+};
+
+test('at the end of an old recording Kick goes live, and the recording opens again at that place with the speed', t => {
+  const { Video, dispatch, keys, advance } = watchFixture(t);
+  const video = new Video(11000);
+  video.duration = 14825;
+  video.playbackRate = 1.5;
+  dispatch('timeupdate', video);
+  advance(3480_000);
+  jumpToLive(dispatch, video);
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].key, 'ArrowLeft');
+  // the answer to the key: a recording as long as the stream now, 5 s behind live
+  video.duration = 18300;
+  video.currentTime = 18295;
+  dispatch('timeupdate', video);
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 14824.9);
+  assert.equal(video.playbackRate, 1.5);
+});
+
+test('a short way behind live, the jump at the end is left to Kick', t => {
+  const { Video, dispatch, keys, advance } = watchFixture(t);
+  const video = new Video(14765);
+  video.duration = 14825;
+  dispatch('timeupdate', video);
+  advance(60_000);
+  jumpToLive(dispatch, video);
+  assert.equal(keys.length, 0);
+});
+
+test('a viewer who pressed a key or clicked just before the end stays live', t => {
+  const { Video, dispatch, keys, advance } = watchFixture(t);
+  const video = new Video(11000);
+  video.duration = 14825;
+  dispatch('timeupdate', video);
+  advance(3480_000);
+  dispatch('pointerdown', {}, { isTrusted: true });
+  advance(12_000);
+  jumpToLive(dispatch, video);
+  assert.equal(keys.length, 0);
 });
