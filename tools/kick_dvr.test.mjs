@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { minSkipS, placeBeforeEnd, placeToResume, placeAtLiveJump, positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
+import { placeBeforeEnd, placeToResume, placeAtLiveJump, positionToRestore, watchKickDvr } from '../extension/src/kick-dvr.js';
 
 const url = 'https://kick.com/somebody';
 // the recorded case: 6 h 31 min into a rewound live stream, a quality change, the new source plays from 0.03 s
@@ -255,9 +255,9 @@ test('going back to live forgets the kept place', t => {
 // ---- the end of an old recording ----
 const ended = { url, duration: 14825, position: 14824.9 };
 
-test('only the end of a recording far behind live is opened again', () => {
+test('only the end of a recording behind live is opened again', () => {
   assert.equal(placeAtLiveJump(ended, 3480_000), 14824.9);
-  assert.equal(placeAtLiveJump(ended, 60_000), null);                            // live is close: Kick skips little
+  assert.equal(placeAtLiveJump(ended, 15_000), null);                            // live is close: Kick skips little
   assert.equal(placeAtLiveJump({ ...ended, position: 9000 }, 3480_000), null);    // not at the end: "Go to LIVE"
   assert.equal(placeAtLiveJump({ ...ended, duration: Infinity }, 3480_000), null);
 });
@@ -297,7 +297,7 @@ test('a short way behind live, the jump at the end is left to Kick', t => {
   const video = new Video(14765);
   video.duration = 14825;
   dispatch('timeupdate', video);
-  advance(60_000);
+  advance(15_000);
   jumpToLive(dispatch, video);
   assert.equal(keys.length, 0);
 });
@@ -314,23 +314,21 @@ test('a viewer who pressed a key or clicked just before the end stays live', t =
   assert.equal(keys.length, 0);
 });
 
-test('faster than 1x, a shorter skip is worth opening the recording again', () => {
-  assert.equal(minSkipS(1), 120);
-  assert.equal(minSkipS(1.5), 30);
-  assert.equal(minSkipS(2), 20);
-  assert.equal(minSkipS(1.25), 50);
-  // a viewer's tab on 2026-12-14 at 23:52: 1.5x, and the recording had kept its length for 99 s
+test('at any speed, live 20 s past the end is enough to open the recording again', () => {
+  // a viewer's tab on 2026-12-14 at 23:52: 1.5x, the recording had kept its length for 99 s; at 00:25:50, 1x and 97 s
   assert.equal(placeAtLiveJump({ ...ended, rate: 1.5 }, 99_000), 14824.9);
-  assert.equal(placeAtLiveJump({ ...ended, rate: 1 }, 99_000), null);
-  assert.equal(placeAtLiveJump({ ...ended, rate: 1.5 }, 25_000), null);
+  assert.equal(placeAtLiveJump({ ...ended, rate: 1 }, 97_000), 14824.9);
+  assert.equal(placeAtLiveJump({ ...ended, rate: 1.5 }, 25_000), 14824.9);
+  assert.equal(placeAtLiveJump({ ...ended, rate: 1 }, 15_000), null);
 });
 
 test('the recording is opened again just before its end, not after the wait at the end', () => {
   const playing = { url, duration: 14825, position: 14822, rate: 1.5 };
   assert.equal(placeBeforeEnd(playing, 99_000), 14822);
   assert.equal(placeBeforeEnd({ ...playing, position: 14815 }, 99_000), null);   // not yet
-  assert.equal(placeBeforeEnd(playing, 25_000), null);                         // live is close
-  assert.equal(placeBeforeEnd({ ...playing, rate: 1 }, 99_000), null);         // at 1x only after 120 s
+  assert.equal(placeBeforeEnd(playing, 15_000), null);                         // live is close
+  assert.equal(placeBeforeEnd({ ...playing, rate: 1 }, 99_000), null);         // at 1x, 2 s before the end
+  assert.equal(placeBeforeEnd({ ...playing, rate: 1, position: 14823.5 }, 99_000), 14823.5);
   assert.equal(placeBeforeEnd({ ...playing, duration: Infinity }, 99_000), null);
 });
 
@@ -384,10 +382,34 @@ test('at 1.5x a short way behind live, the end is left to Kick', t => {
   video.duration = 14825;
   video.playbackRate = 1.5;
   dispatch('timeupdate', video);
-  advance(20_000);
+  advance(15_000);
   video.currentTime = 14822;
   dispatch('timeupdate', video);
   assert.equal(video.currentTime, 14822);
   jumpToLive(dispatch, video);
   assert.equal(keys.length, 0);
+});
+
+test('at 1x a minute and a half behind live, the recording opens again at its end', t => {
+  // a viewer's tab on 2026-12-15 at 00:25:50: 1x, the recording had its length for 97 s, and Kick went live
+  const { Video, dispatch, keys, advance } = watchFixture(t);
+  const video = new Video(17883.7);
+  video.duration = 17980;
+  dispatch('timeupdate', video);
+  advance(97_000);
+  video.currentTime = 17978.5;
+  dispatch('timeupdate', video);
+  assert.equal(video.currentTime, 17979);
+  dispatch('seeking', video);
+  dispatch('emptied', video);
+  video.duration = Infinity;
+  video.currentTime = 0.04;
+  dispatch('playing', video);
+  assert.equal(keys.length, 1);
+  video.duration = 18080;
+  video.currentTime = 18075;
+  dispatch('timeupdate', video);
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 17978.5);
+  assert.equal(video.playbackRate, 1);
 });

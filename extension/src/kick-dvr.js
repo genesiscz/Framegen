@@ -11,10 +11,11 @@
 //
 // The end of an old recording (fork only): the length of the recording stays as it was when it opened, and at its end
 // Kick waits 4 to 12 s, then goes live, which skips everything streamed since (58 minutes in a viewer's tab at 1.5x).
-// When live is far enough past the end and the viewer did nothing just before, the keeper sends the player live itself
-// two seconds before the end, opens the recording again the same way and goes back to that place, with the speed.
-// Faster than 1x, each round is shorter than the one before, so a shorter skip is worth it; a short way behind live,
-// the jump is left to Kick.
+// When live is at least 20 s past the end and the viewer did nothing just before, the keeper sends the player live
+// itself two seconds before the end, opens the recording again the same way and goes back to that place, with the
+// speed. At 1x the viewer stays behind live, so the new recording ends again after as long, and each time the picture
+// stops for a few seconds (the viewer's choice on 2026-12-15, after four jumps in an hour). A click on Kick's LIVE
+// button, or any key or click in the 20 s before, leaves the jump to Kick.
 import { t } from './i18n.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
@@ -24,9 +25,7 @@ const PLACE_KEY = 'framegen.kickPlace';
 const PLACE_SAVE_MS = 2000;          // how often the place of a playing recording is written down
 const RESUME_MAX_AGE_MS = 6 * 3600_000;
 const RESUME_WAIT_MS = 15_000;       // how long the recording may take to open after the key
-const MIN_SKIP_S = 120;              // at 1x: a jump to live at the end of a recording that skips less is left to Kick
-const MIN_SKIP_FAST_S = 20;
-const REOPEN_COST_S = 5;             // one reopening: the jump to live, the key, and the recording loading again
+const MIN_SKIP_S = 20;               // a jump to live at the end of a recording that skips less is left to Kick
 const END_LEAD_S = 2;                // how long before the end, in real time, the keeper sends the player live
 const END_WAIT_MS = 30_000;          // Kick may wait 12 s at the end before it goes live
 const INPUT_QUIET_MS = 20_000;       // a key or a click this recently: the viewer may want live
@@ -56,22 +55,13 @@ export function placeToResume(saved, after, now) {
   return saved.position;
 }
 
-/** How far live must be past the end of the recording, in seconds, before the keeper opens it again. After a
- * reopening the viewer is as far behind live as the recording was long ago, which is shorter by the speed, plus the
- * cost: gap / rate + cost. Faster than 1x the gaps shrink while they are longer than cost * rate / (rate - 1), so
- * twice that; at 1x they never shrink, and only a long skip is worth a reopening each time. */
-export function minSkipS(rate) {
-  if (!(rate > 1.05)) return MIN_SKIP_S;
-  return Math.min(MIN_SKIP_S, Math.max(MIN_SKIP_FAST_S, 2 * REOPEN_COST_S * rate / (rate - 1)));
-}
-
 /** The place to open the recording at again after Kick jumped to live at its end, or null. `before` is the state
  * when the source was torn down: { duration, position, rate }; `lengthAgeMs` how long the recording had that length,
  * which is about how far live was past its end. */
 export function placeAtLiveJump(before, lengthAgeMs) {
   if (!before || !Number.isFinite(before.duration) || !Number.isFinite(before.position)) return null;
   if (before.position < MIN_POSITION_S || before.position < before.duration - 2) return null;   // not at the end
-  if (!(lengthAgeMs >= minSkipS(before.rate) * 1000)) return null;                              // live is close
+  if (!(lengthAgeMs >= MIN_SKIP_S * 1000)) return null;                                         // live is close
   return before.position;
 }
 
@@ -82,7 +72,7 @@ export function placeBeforeEnd(state, lengthAgeMs) {
   if (!state || !Number.isFinite(state.duration) || !Number.isFinite(state.position)) return null;
   if (state.position < MIN_POSITION_S) return null;
   if (state.duration - state.position > END_LEAD_S * Math.max(1, state.rate || 1)) return null;   // not yet
-  if (!(lengthAgeMs >= minSkipS(state.rate) * 1000)) return null;                                 // live is close
+  if (!(lengthAgeMs >= MIN_SKIP_S * 1000)) return null;                                           // live is close
   return state.position;
 }
 
