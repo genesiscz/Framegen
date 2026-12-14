@@ -885,7 +885,7 @@ export class Player {
 
   tickBody(now) {
     const video = this.video;
-    if (video && !video.isConnected) { this.stop(); this.hooks.onVideoGone(); return; }
+    if (video && !video.isConnected) { log('stopped: the video left the page'); this.stop(); this.hooks.onVideoGone(); return; }
     if (now >= this.nextUiAt) {
       this.nextUiAt = now + UI_INTERVAL_MS;
       const rect = video.getBoundingClientRect();

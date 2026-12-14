@@ -152,6 +152,7 @@ export async function boot() {
       if (player.isRunning()) {
         if (player.video) suppressAutoStart(player.video);
         player.stop();
+        log('stopped by the viewer');
         return;
       }
       const video = biggestVideo();
@@ -287,6 +288,7 @@ export async function boot() {
       const wasRunning = player.isRunning();
       if (wasRunning) {
         player.stop();
+        log('stopped: the page changed');
         if (inFeed()) reattach();
       }
       if (settings.cfg.autoStart && !(wasRunning && inFeed())) scheduleAutoStart(300);
