@@ -699,7 +699,7 @@
     "message": "Back where you were before the reload: {time}"
   },
   "kick_live_end": {
-    "message": "Kick jumped to live at the end of its recording. Back at {time}"
+    "message": "The recording reached its end before live. Opened again at {time}"
   },
   "factor_2": {
     "message": "2× source"

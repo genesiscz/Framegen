@@ -699,7 +699,7 @@
     "message": "已回到重新加载前的位置：{time}"
   },
   "kick_live_end": {
-    "message": "Kick 在录像结尾跳到了直播。已回到 {time}"
+    "message": "录像在直播之前到了结尾。已在 {time} 重新打开"
   },
   "factor_2": {
     "message": "源帧率的 2 倍"
