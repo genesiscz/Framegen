@@ -701,6 +701,9 @@
   "kick_live_end": {
     "message": "The recording reached its end before live. Opened again at {time}"
   },
+  "kick_edge": {
+    "message": "This is the newest part of the recording, about a minute behind live. Speed set to 1x. Click LIVE to skip ahead."
+  },
   "factor_2": {
     "message": "2× source"
   },

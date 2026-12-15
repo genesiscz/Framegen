@@ -413,3 +413,52 @@ test('at 1x a minute and a half behind live, the recording opens again at its en
   assert.equal(video.currentTime, 17978.5);
   assert.equal(video.playbackRate, 1);
 });
+
+test('where recordings grow, the keeper leaves the end alone until the length stood still for 90 s', t => {
+  const { Video, dispatch, keys, advance } = watchFixture(t);
+  document.documentElement.dataset = { framegenKickWorker: '1' };   // the mark of kick-worker-hook.js
+  const video = new Video(17883.7);
+  video.duration = 17980;
+  dispatch('timeupdate', video);
+  advance(60_000);
+  video.currentTime = 17978.5;
+  dispatch('timeupdate', video);
+  assert.equal(video.currentTime, 17978.5);   // the newest part of a growing recording: opening it again gives the same end
+  assert.equal(keys.length, 0);
+  advance(40_000);
+  dispatch('timeupdate', video);
+  assert.equal(video.currentTime, 17979);     // no growth for 100 s: the hook does not work here, the old way back
+});
+
+test('where recordings grow, catching up at 1.5x ends 45 s before the newest part at 1x, once', t => {
+  const { Video, dispatch, keys } = watchFixture(t);
+  document.documentElement.dataset = { framegenKickWorker: '1' };
+  const video = new Video(21300);
+  video.duration = 21364.6;
+  video.playbackRate = 1.5;
+  dispatch('timeupdate', video);
+  video.duration = 21402.1;                 // the open playlist brought three more parts
+  video.currentTime = 21340;
+  dispatch('timeupdate', video);
+  assert.equal(video.playbackRate, 1.5);    // 62 s before the newest part
+  video.currentTime = 21360;
+  dispatch('timeupdate', video);
+  assert.equal(video.playbackRate, 1);      // 42 s before it: closer, playback would wait for every part
+  video.playbackRate = 1.5;                 // the viewer wants it anyway
+  video.currentTime = 21365;
+  dispatch('timeupdate', video);
+  assert.equal(video.playbackRate, 1.5);
+  assert.equal(keys.length, 0);
+});
+
+test('without the open playlist the speed near the end is left alone', t => {
+  const { Video, dispatch } = watchFixture(t);
+  const video = new Video(21300);
+  video.duration = 21364.6;
+  video.playbackRate = 1.5;
+  dispatch('timeupdate', video);
+  video.duration = 21402.1;
+  video.currentTime = 21360;
+  dispatch('timeupdate', video);
+  assert.equal(video.playbackRate, 1.5);
+});

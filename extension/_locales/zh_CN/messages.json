@@ -701,6 +701,9 @@
   "kick_live_end": {
     "message": "录像在直播之前到了结尾。已在 {time} 重新打开"
   },
+  "kick_edge": {
+    "message": "这是录像的最新部分，比直播晚约一分钟。速度已设为 1x。点击 LIVE 可跳到直播。"
+  },
   "factor_2": {
     "message": "源帧率的 2 倍"
   },

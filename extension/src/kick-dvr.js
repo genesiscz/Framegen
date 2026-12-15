@@ -16,6 +16,13 @@
 // speed. At 1x the viewer stays behind live, so the new recording ends again after as long, and each time the picture
 // stops for a few seconds (the viewer's choice on 2026-12-15, after four jumps in an hour). A click on Kick's LIVE
 // button, or any key or click in the 20 s before, leaves the jump to Kick.
+//
+// Since 2026-12-15 kick-worker-hook.js keeps the playlist of such a recording open, so its length grows about every
+// 25 s and playback does not reach an end at all. Then the end that playback can reach is the newest part of the
+// recording, and opening it again would give the same end: with the hook in place, the keeper opens the recording
+// again only when its length stood still for 90 s, which means the hook does not work for it. Faster than 1x, playback
+// catches up with that newest part, about a minute behind live, and would then wait 8 to 20 s for every new part: within
+// 45 s of it the keeper sets the speed to 1x, once, and says so. Nothing is skipped; Kick's LIVE button goes live.
 import { t } from './i18n.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
@@ -26,6 +33,8 @@ const PLACE_SAVE_MS = 2000;          // how often the place of a playing recordi
 const RESUME_MAX_AGE_MS = 6 * 3600_000;
 const RESUME_WAIT_MS = 15_000;       // how long the recording may take to open after the key
 const MIN_SKIP_S = 20;               // a jump to live at the end of a recording that skips less is left to Kick
+const MIN_SKIP_GROWING_S = 90;       // the same where recordings grow (kick-worker-hook.js): longer than any step seen
+const EDGE_MARGIN_S = 45;            // a growing recording gets up to 37.5 s longer at a time: closer than this, playback waits
 const END_LEAD_S = 2;                // how long before the end, in real time, the keeper sends the player live
 const END_WAIT_MS = 30_000;          // Kick may wait 12 s at the end before it goes live
 const INPUT_QUIET_MS = 20_000;       // a key or a click this recently: the viewer may want live
@@ -58,21 +67,21 @@ export function placeToResume(saved, after, now) {
 /** The place to open the recording at again after Kick jumped to live at its end, or null. `before` is the state
  * when the source was torn down: { duration, position, rate }; `lengthAgeMs` how long the recording had that length,
  * which is about how far live was past its end. */
-export function placeAtLiveJump(before, lengthAgeMs) {
+export function placeAtLiveJump(before, lengthAgeMs, minSkipS = MIN_SKIP_S) {
   if (!before || !Number.isFinite(before.duration) || !Number.isFinite(before.position)) return null;
   if (before.position < MIN_POSITION_S || before.position < before.duration - 2) return null;   // not at the end
-  if (!(lengthAgeMs >= MIN_SKIP_S * 1000)) return null;                                         // live is close
+  if (!(lengthAgeMs >= minSkipS * 1000)) return null;                                           // live is close
   return before.position;
 }
 
 /** The place to open the recording at again when playback is about to reach its end, or null: the keeper sends the
  * player live a moment before, so the viewer does not wait at the end first. `state` is the playing recording:
  * { duration, position, rate }. */
-export function placeBeforeEnd(state, lengthAgeMs) {
+export function placeBeforeEnd(state, lengthAgeMs, minSkipS = MIN_SKIP_S) {
   if (!state || !Number.isFinite(state.duration) || !Number.isFinite(state.position)) return null;
   if (state.position < MIN_POSITION_S) return null;
   if (state.duration - state.position > END_LEAD_S * Math.max(1, state.rate || 1)) return null;   // not yet
-  if (!(lengthAgeMs >= MIN_SKIP_S * 1000)) return null;                                           // live is close
+  if (!(lengthAgeMs >= minSkipS * 1000)) return null;                                             // live is close
   return state.position;
 }
 
@@ -99,6 +108,9 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   const pending = new WeakMap();   // video -> `last` at the moment its source was torn down, with an expiry
   const lengthAt = new WeakMap();  // video -> { duration, at }: since when its recording has that length
   const main = v => v instanceof HTMLVideoElement && v.offsetWidth > 100;
+  // the mark of kick-worker-hook.js: the player's worker keeps the playlists of growing recordings open
+  const growing = () => !!document.documentElement?.dataset?.framegenKickWorker;
+  const minSkipS = () => (growing() ? MIN_SKIP_GROWING_S : MIN_SKIP_S);
   const snapshot = video => ({
     url: location.href, duration: video.duration, position: video.currentTime, rate: video.playbackRate,
   });
@@ -172,11 +184,22 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     if (Number.isFinite(v.duration) && v.duration > 0) {
       last.set(v, snapshot(v));
       // Kick reloads the playlist of a recording and finds the same one, a few ms longer: not a new length
-      if (!(Math.abs((lengthAt.get(v)?.duration ?? -Infinity) - v.duration) <= 1)) lengthAt.set(v, { duration: v.duration, at: performance.now() });
+      const had = lengthAt.get(v);
+      if (!(Math.abs((had?.duration ?? -Infinity) - v.duration) <= 1)) {
+        lengthAt.set(v, { duration: v.duration, at: performance.now(), grew: !!had && (had.grew || v.duration > had.duration), slowed: !!had?.slowed });
+      }
       const now = performance.now();
+      const length = lengthAt.get(v);
+      if (growing() && length.grew && !length.slowed && v.playbackRate > 1 && v.duration - v.currentTime < EDGE_MARGIN_S
+        && now - lastInputAt > INPUT_QUIET_MS) {
+        length.slowed = true;   // once for this recording: a speed the viewer sets again stays
+        v.playbackRate = 1;
+        log('kick: near the newest part of the recording, the speed is back to 1x');
+        toast(t('kick_edge'));
+      }
       if (!resume && now - lastInputAt > INPUT_QUIET_MS) {
         const l = last.get(v), ahead = now - lengthAt.get(v).at;
-        if (placeBeforeEnd(l, ahead) !== null) {
+        if (placeBeforeEnd(l, ahead, minSkipS()) !== null) {
           reopenAt(l);
           log('kick: the recording ends and live is', Math.round(ahead / 1000), 's ahead: opening it again at', l.position.toFixed(1));
           // a seek into the last seconds is Kick's own "go live"
@@ -223,7 +246,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     if (!l || l.url !== location.href) return;
     if (resume?.why === 'end' && !rewindSent && resume.url === l.url) return;   // the keeper sent it live: the place is set
     const now = performance.now();
-    if (length && now - lastInputAt > INPUT_QUIET_MS && placeAtLiveJump(l, now - length.at) !== null) {
+    if (length && now - lastInputAt > INPUT_QUIET_MS && placeAtLiveJump(l, now - length.at, minSkipS()) !== null) {
       reopenAt(l);
       return;
     }
