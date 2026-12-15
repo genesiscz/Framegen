@@ -462,3 +462,19 @@ test('without the open playlist the speed near the end is left alone', t => {
   dispatch('timeupdate', video);
   assert.equal(video.playbackRate, 1.5);
 });
+
+test('the end of a past broadcast is left alone: no live stream is behind it', t => {
+  const { Video, dispatch, keys, advance, location } = watchFixture(t);
+  location.href = 'https://kick.com/somebody/videos/01a275c9-5ec8-74e4-ba53-50c89a365771';
+  const video = new Video(13700);
+  video.duration = 13826.7;
+  dispatch('timeupdate', video);
+  advance(600_000);
+  video.currentTime = 13825.5;
+  dispatch('timeupdate', video);
+  assert.equal(video.currentTime, 13825.5);
+  dispatch('emptied', video);
+  video.duration = Infinity;
+  dispatch('playing', video);
+  assert.equal(keys.length, 0);
+});
