@@ -70,6 +70,9 @@ export class Subtitles {
     if (!this.cueRoot || !this.trackVideo) return;
     const cues = [];
     for (const track of Array.from(this.trackVideo.textTracks || [])) {
+      // a "metadata" track is data for the page's scripts (Kick's streams have the time of each segment in one): every
+      // entry of it was drawn as an empty dark bar across the picture
+      if (!['subtitles', 'captions', 'forced'].includes(track.kind)) continue;
       if (track.mode === 'disabled' || !track.activeCues) continue;
       for (const cue of Array.from(track.activeCues)) cues.push(cue);
     }
