@@ -809,6 +809,42 @@
   "streams_watch_there": {
     "message": "在 Twitch 上同时观看"
   },
+  "streams_step_find": {
+    "message": "正在 {site} 上查找 {name}"
+  },
+  "streams_step_list": {
+    "message": "正在向 {site} 获取视频地址"
+  },
+  "streams_step_again": {
+    "message": "第 {n} 次尝试（共 {of} 次）"
+  },
+  "streams_step_playlist": {
+    "message": "正在加载 {height}p 列表"
+  },
+  "streams_step_video": {
+    "message": "正在加载 {height}p 的前几秒"
+  },
+  "streams_step_picture": {
+    "message": "正在启动画面"
+  },
+  "streams_step_better": {
+    "message": "{from}p，正在加载 {to}p"
+  },
+  "streams_step_wait": {
+    "message": "正在等待视频"
+  },
+  "streams_step_restart": {
+    "message": "直播中断，正在重新启动"
+  },
+  "streams_tried": {
+    "message": "已尝试 {n} 次：{why}"
+  },
+  "streams_no_access": {
+    "message": "浏览器只允许 Framegen 读取部分网站。请在扩展程序详情中将网站访问权限设为“在所有网站上”。"
+  },
+  "streams_no_access_there": {
+    "message": "Framegen 尚不能在 {site} 上运行。请在扩展程序详情中将网站访问权限设为“在所有网站上”，然后重试。"
+  },
   "streams_retry": {
     "message": "重试"
   },

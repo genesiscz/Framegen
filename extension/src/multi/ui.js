@@ -31,6 +31,13 @@ const CSS = `
   .win:hover .bar,.win:focus-within .bar,.win:focus .bar,.win[data-state=error] .bar{opacity:1}
   .win[data-sound] .sound{color:#19c37d}
   .say{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:8px;text-align:center;padding:30px 12px 12px;color:#c9cfd6}
+  .say .what{color:#fff;font-weight:600}.say .why{color:#a9b0b8;font-size:11px;max-width:100%;overflow-wrap:anywhere}
+  .win[data-state=loading] .say,.win[data-state=waiting] .say{background:rgba(0,0,0,.55)}
+  .win[data-state=loading] .bar{opacity:1}
+  .spin{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#19c37d;animation:spin .8s linear infinite}
+  @keyframes spin{to{transform:rotate(1turn)}}
+  .stage .busy{display:flex;align-items:center;gap:8px;position:absolute;z-index:4;right:12px;top:12px;height:30px;padding:0 12px 0 8px;border-radius:15px;background:rgba(12,14,18,.78);font-size:12px}
+  .stage .busy .spin{width:14px;height:14px;border-width:2px}.stage[data-awake] .busy{top:48px}
   .say button{padding:5px 10px;border-radius:5px;background:#2a2e33;color:#fff}
   .say button:hover{background:#363b41}
   .grip{position:absolute;width:18px;height:18px}
@@ -54,8 +61,8 @@ const CSS = `
   .seg button{flex:1;height:24px;border-radius:4px;color:#a5aab1;display:flex;align-items:center;justify-content:center;gap:6px}
   .seg button[aria-checked=true]{background:#2a2e33;color:#fff}
   .msg{margin:8px 0 0;color:#ffc66d}
-  .list{margin:10px 0 0;display:grid;gap:2px}
-  .item{display:flex;align-items:center;gap:8px;height:36px;padding:0 4px 0 6px;border-radius:6px}
+  .list{margin:10px 0 0;display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+  .item{min-width:0;display:flex;align-items:center;gap:8px;height:36px;padding:0 4px 0 6px;border-radius:6px}
   .item:hover{background:#1c1f23}
   .item img{width:24px;height:24px;border-radius:50%;flex:none;background:#2a2e33}
   .item .go .name{flex:0 0 auto;max-width:60%}.item .go .dim{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -91,7 +98,7 @@ const CSS = `
   .line img{height:24px;vertical-align:middle;margin:-3px 1px}
   .more{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:5px 12px;border-radius:14px;background:#19c37d;color:#04150d;font-weight:650}
   .chat iframe{flex:1;border:0;width:100%;background:#101214}
-  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}.spin{animation-duration:2.4s}}
 `;
 
 export function el(tag, props = {}, ...children) {
@@ -159,6 +166,12 @@ export class Window {
     });
     this.put(place);
   }
+  /** Seconds that the window has been loading, once that is long enough to wonder. */
+  count(note = '') {
+    if (this.since === null || this.since === undefined) return;
+    const s = Math.round((performance.now() - this.since) / 1000);
+    this.whyEl.textContent = [note, s >= 2 ? s + ' s' : ''].filter(Boolean).join(' \u00b7 ');
+  }
   put(place) { this.place = place; Object.assign(this.node.style, { left: place.x + 'px', top: place.y + 'px', width: place.w + 'px', height: place.w / RATIO + 'px' }); }
   describe({ source, info, sound }) {
     this.siteEl.dataset.site = source.site;
@@ -172,10 +185,15 @@ export class Window {
     if (sound) this.node.dataset.sound = ''; else delete this.node.dataset.sound;
   }
   /** `action` is what the button under an error does: { label, run }; without it, trying again. */
-  state(state, text = '', action = { label: t('streams_retry'), run: () => this.onRetry() }) {
+  state(state, text = '', { action, why = '' } = {}) {
+    action ??= { label: t('streams_retry'), run: () => this.onRetry() };
     this.node.dataset.state = state;
     this.sayEl.hidden = state === 'playing';
-    this.sayEl.replaceChildren(text, ...(state === 'error' ? [el('button', { type: 'button', onclick: e => { e.stopPropagation(); action.run(); } }, action.label)] : []));
+    const busy = state === 'loading' || state === 'waiting';
+    this.whyEl = el('span', { class: 'why' }, why);
+    this.since = busy ? (this.busyState === state ? this.since : performance.now()) : null;
+    this.busyState = busy ? state : null;
+    this.sayEl.replaceChildren(...(busy ? [el('span', { class: 'spin' })] : []), el('span', { class: 'what' }, text), this.whyEl, ...(state === 'error' ? [el('button', { type: 'button', onclick: e => { e.stopPropagation(); action.run(); } }, action.label)] : []));
   }
 }
 
@@ -196,7 +214,9 @@ export class Stage {
     this.seekEl = el('input', { type: 'range', min: 0, step: 1, class: 'seek', 'aria-label': t('streams_seek'), onchange: () => { this.video.currentTime = Number(this.seekEl.value); this.seeking = false; }, oninput: () => { this.seeking = true; } });
     this.timeEl = el('span', { class: 'dim' });
     this.qualityEl = el('button', { type: 'button', class: 'text q', title: t('streams_main_quality'), onclick: onQuality });
-    this.stage = el('div', { class: 'stage' }, this.screen,
+    this.busyText = el('span');
+    this.busyEl = el('div', { class: 'busy', hidden: true, role: 'status' }, el('span', { class: 'spin' }), this.busyText);
+    this.stage = el('div', { class: 'stage' }, this.screen, this.busyEl,
       el('div', { class: 'top' }, this.siteEl, this.nameEl, this.titleEl, this.backEl),
       el('div', { class: 'foot' }, this.playEl, this.muteEl, this.volumeEl, this.seekEl, this.timeEl, el('span', { class: 'gap' }), this.qualityEl,
         el('button', { type: 'button', class: 'text', onclick: onOpen }, t('streams_open')),
@@ -209,6 +229,7 @@ export class Stage {
     // the site's player below must not take these for its own (a click there pauses it, a double click fills the screen)
     for (const type of ['click', 'dblclick', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu']) this.host.addEventListener(type, e => e.stopPropagation());
   }
+  busy(text) { this.busyText.textContent = text || ''; this.busyEl.hidden = !text; }
   attach(box) { if (this.host.parentNode !== box) { if (this.host.isConnected) move(box, this.host); else box.append(this.host); } }
   describe({ source, info, homeName }) {
     this.siteEl.dataset.site = source.site;

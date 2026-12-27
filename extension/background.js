@@ -40,7 +40,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     credentials: 'omit',
     signal: AbortSignal.timeout(15000),
   }).then(async r => sendResponse({ status: r.status, text: await r.text() }))
-    .catch(e => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+    .catch(async e => {
+      // "On specific sites" in the browser's extension settings takes a host away, and the request then fails like a
+      // broken line does
+      const allowed = await siteAccess(url);
+      sendResponse({ error: e instanceof Error ? e.message : String(e), noAccess: !allowed });
+    });
+  return true;
+});
+const siteAccess = url => chrome.permissions.contains({ origins: [new URL(url).origin + '/*'] }).catch(() => true);
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'fcSiteAccess' || sender.id !== chrome.runtime.id) return undefined;
+  siteAccess(String(message.url)).then(allowed => sendResponse({ allowed }));
   return true;
 });
 

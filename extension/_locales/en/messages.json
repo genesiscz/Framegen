@@ -809,6 +809,42 @@
   "streams_watch_there": {
     "message": "Watch both on Twitch"
   },
+  "streams_step_find": {
+    "message": "Looking up {name} on {site}"
+  },
+  "streams_step_list": {
+    "message": "Asking {site} for the video address"
+  },
+  "streams_step_again": {
+    "message": "Try {n} of {of}"
+  },
+  "streams_step_playlist": {
+    "message": "Loading the {height}p playlist"
+  },
+  "streams_step_video": {
+    "message": "Loading the first seconds in {height}p"
+  },
+  "streams_step_picture": {
+    "message": "Starting the picture"
+  },
+  "streams_step_better": {
+    "message": "{from}p, loading {to}p"
+  },
+  "streams_step_wait": {
+    "message": "Waiting for more video"
+  },
+  "streams_step_restart": {
+    "message": "The stream stopped, starting it again"
+  },
+  "streams_tried": {
+    "message": "{n} tries: {why}"
+  },
+  "streams_no_access": {
+    "message": "The browser lets Framegen read only some sites. In the extension’s details, set Site access to “On all sites”."
+  },
+  "streams_no_access_there": {
+    "message": "Framegen may not run on {site} yet. In the extension’s details, set Site access to “On all sites”, then try again."
+  },
   "streams_retry": {
     "message": "Try again"
   },

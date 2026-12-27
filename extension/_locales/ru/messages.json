@@ -809,6 +809,42 @@
   "streams_watch_there": {
     "message": "Смотреть оба на Twitch"
   },
+  "streams_step_find": {
+    "message": "Поиск {name} на {site}"
+  },
+  "streams_step_list": {
+    "message": "Запрос адреса видео у {site}"
+  },
+  "streams_step_again": {
+    "message": "Попытка {n} из {of}"
+  },
+  "streams_step_playlist": {
+    "message": "Загрузка списка {height}p"
+  },
+  "streams_step_video": {
+    "message": "Загрузка первых секунд в {height}p"
+  },
+  "streams_step_picture": {
+    "message": "Запуск изображения"
+  },
+  "streams_step_better": {
+    "message": "{from}p, загрузка {to}p"
+  },
+  "streams_step_wait": {
+    "message": "Ожидание видео"
+  },
+  "streams_step_restart": {
+    "message": "Стрим прервался, запуск заново"
+  },
+  "streams_tried": {
+    "message": "Попыток: {n}. {why}"
+  },
+  "streams_no_access": {
+    "message": "Браузер разрешает Framegen читать только некоторые сайты. В сведениях о расширении выберите доступ «На всех сайтах»."
+  },
+  "streams_no_access_there": {
+    "message": "Framegen пока не может работать на {site}. В сведениях о расширении выберите доступ «На всех сайтах» и повторите."
+  },
   "streams_retry": {
     "message": "Повторить"
   },

@@ -6,7 +6,7 @@
 // What it costs is kept down: nothing is loaded before the first stream; small windows take a small quality and keep a few
 // seconds; in a hidden tab they stop; Framegen works on the main video only. __framegenMultiLog() has every step with its time.
 import { t } from '../i18n.js';
-import { parseSource, keyOf, fromKey, pageUrl, pickVariant, playsHere, resolve } from './sources.js';
+import { parseSource, keyOf, fromKey, pageUrl, pickVariant, playsHere, resolve, withTries } from './sources.js';
 import { StreamVideo } from './stream.js';
 import { Chats } from './chat.js';
 import { freePlace, fit } from './layout.js';
@@ -102,7 +102,6 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     const e = { key, source, info: null, stream: null, next: null, chat: null, sound: false, home: false, error: null, retries: [], ...extra };
     e.win = new Window({ place, onPromote: () => promote(key), onClose: () => remove(key), onSound: () => sound(e), onMoved: savePlaces, onRetry: () => load(e) });
     e.win.describe(e);
-    e.win.state('loading', '');
     layer.append(e.win.node);
     entries.set(key, e);
     return e;
@@ -113,14 +112,20 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     e.error = null;
     if (!playsHere(e.source, siteName)) {
       e.error = t('streams_twitch_only');
-      e.win.state('error', e.error, { label: t('streams_watch_there'), run: () => watchThere(e) });
+      e.win.state('error', e.error, { action: { label: t('streams_watch_there'), run: () => watchThere(e) } });
       journal.note('other-site', { key: e.key });
       changed();
       return;
     }
-    e.win.state('loading', '');
+    e.note = '';
+    const siteLabel = e.source.site === 'kick' ? 'Kick' : 'Twitch';
+    step(e, 'streams_step_find', { name: e.info?.name || e.source.channel || e.source.id, site: siteLabel });
     try {
-      const info = await resolve(e.source);
+      const info = await withTries(() => resolve(e.source, () => step(e, 'streams_step_list', { site: siteLabel })), (n, of, why) => {
+        e.note = t('streams_step_again', { n, of });
+        journal.say('again', `${e.key}: ${why}, try ${n} of ${of}`, { key: e.key, why });
+        step(e, 'streams_step_find', { name: e.info?.name || e.source.channel || e.source.id, site: siteLabel });
+      });
       if (entries.get(e.key) !== e) return;
       e.info = info;
       journal.time('find', performance.now() - t0);
@@ -134,14 +139,21 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     } catch (error) {
       if (entries.get(e.key) !== e) return;
       e.info = error.info || e.info;
-      e.error = t({ offline: 'streams_offline', missing: 'streams_missing', restricted: 'streams_restricted' }[error.code] || 'streams_failed');
-      journal.say('load-failed', `${e.key}: ${error.message}`, { key: e.key, code: error.code });
+      e.error = t({ offline: 'streams_offline', missing: 'streams_missing', restricted: 'streams_restricted', access: 'streams_no_access' }[error.code] || 'streams_failed');
+      journal.say('load-failed', `${e.key}: ${error.message}`, { key: e.key, code: error.code, tries: error.tries });
       e.win.describe(e);
-      e.win.state('error', e.error);
+      e.win.state('error', e.error, { why: error.code ? '' : t('streams_tried', { n: error.tries || 1, why: error.message }) });
       changed();
     }
   }
 
+  /** Says in the window what is being loaded, as long as it has no picture of its own. */
+  function step(e, key, values) {
+    if (e.stream) return;
+    e.win.state('loading', t(key, values));
+    e.win.count(e.note);
+    if (e.key === mainKey) stage.busy(t(key, values));
+  }
   /** Brings a stream to the quality its place asks for. The new video starts unseen beside the old one and takes over when
    * it shows the same moment, so nothing goes black. */
   async function setQuality(e) {
@@ -151,7 +163,10 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     e.next = null;
     if (e.stream && e.stream.variant.url === variant.url) { e.stream.setMain(main); settled(e); return; }
     const t0 = performance.now(), old = e.stream;
-    const next = e.next = new StreamVideo({ variant, vod: e.source.kind === 'vod', main, journal, label: e.key, onFatal: reason => failed(e, next, reason) });
+    const next = e.next = new StreamVideo({ variant, vod: e.source.kind === 'vod', main, journal, label: e.key, onFatal: reason => failed(e, next, reason),
+      onStep: what => step(e, { playlist: 'streams_step_playlist', video: 'streams_step_video', picture: 'streams_step_picture' }[what], { height: variant.height }),
+      onWaiting: on => waiting(e, next, on) });
+    if (old && main) stage.busy(t('streams_step_better', { from: old.variant.height, to: variant.height }));
     if (old) next.video.style.opacity = '0';
     screenOf(e).prepend(next.video);
     await next.start({ position: old && next.vod ? old.video.currentTime : null });
@@ -181,6 +196,16 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (document.hidden && !main) next.hold();
     settled(e);
   }
+  /** A picture that stands still for more than a moment says that it waits. */
+  function waiting(e, stream, on) {
+    if (stream !== e.stream || entries.get(e.key) !== e) return;
+    if (on) { e.waitTimer ??= setTimeout(() => { e.waits = true; if (e.key === mainKey) stage.busy(t('streams_step_wait')); else e.win.state('waiting', t('streams_step_wait')); }, 600); return; }
+    clearTimeout(e.waitTimer);
+    e.waitTimer = null;
+    if (!e.waits) return;
+    e.waits = false;
+    if (e.key === mainKey) stage.busy(''); else e.win.state('playing');
+  }
   const screenOf = e => (e.key === mainKey ? stage.screen : e.win.screen);
 
   function failed(e, stream, reason) {
@@ -190,6 +215,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (e.retries.length >= 4) { e.error = t('streams_failed'); e.win.state('error', e.error); changed(); return; }
     e.retries.push(now);
     journal.say('restart', `${e.key} stopped (${reason}), starting it again`, { key: e.key, reason });
+    e.win.state('loading', t('streams_step_restart'));
+    if (e.key === mainKey) stage.busy(t('streams_step_restart'));
     // a new address: Kick's and Twitch's run out, and a stream that ended says so now
     setTimeout(() => {
       if (entries.get(e.key) !== e) return;
@@ -200,7 +227,13 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   }
 
   /** A stream that only plays on its own site: this tab goes there, with this page's streams in its windows. */
-  function watchThere(e) {
+  async function watchThere(e) {
+    const access = await chrome.runtime.sendMessage({ type: 'fcSiteAccess', url: pageUrl(e.source) }).catch(() => null);
+    if (access && !access.allowed) {                       // there Framegen would not run, and the windows would be gone
+      e.win.state('error', t('streams_no_access_there', { site: 'twitch.tv' }), { action: { label: t('streams_retry'), run: () => watchThere(e) } });
+      journal.note('no-access', { key: e.key });
+      return;
+    }
     const keys = [homeKey, ...[...entries.values()].filter(x => x !== e && !x.home).map(x => x.key)].filter(Boolean).slice(0, MAX_SMALL);
     journal.say('other-page', `${e.key} opens on its own site with ${keys.join(', ')}`);
     chrome.storage.local.set({ [HANDOFF_KEY]: { to: e.key, keys, at: Date.now() } }, () => location.assign(pageUrl(e.source)));
@@ -243,6 +276,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (!target) { openPage(e.source); return; }           // a page without a player: nothing to put it into
     const t0 = performance.now(), place = e.win.place;
     onMain('leaving');
+    stage.busy('');
     const before = mainKey ? entries.get(mainKey) : null;
     if (!before) demoteHome(place);
     leaving = null;
@@ -328,9 +362,10 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     };
     look();
   }
-  function hideStage() { delete stage.stage.dataset.cover; stage.video = null; stage.host.remove(); }
+  function hideStage() { stage.busy(''); delete stage.stage.dataset.cover; stage.video = null; stage.host.remove(); }
   function settled(e) {
     if (e.key !== mainKey || !e.stream) return;
+    stage.busy('');
     stage.video = e.stream.video;
     applySound(e);
     onMain('ready');
@@ -389,6 +424,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
 
   function tick() {
     if (location.href !== href) navigated();
+    for (const e of smallOnes()) e.win.count(e.note);
     const shown = mainKey || leaving;
     if (shown) {
       const target = box();

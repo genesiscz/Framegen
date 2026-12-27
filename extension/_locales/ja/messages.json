@@ -809,6 +809,42 @@
   "streams_watch_there": {
     "message": "両方をTwitchで見る"
   },
+  "streams_step_find": {
+    "message": "{site}で{name}を検索中"
+  },
+  "streams_step_list": {
+    "message": "{site}に動画のアドレスを問い合わせ中"
+  },
+  "streams_step_again": {
+    "message": "{of}回中{n}回目"
+  },
+  "streams_step_playlist": {
+    "message": "{height}pのリストを読み込み中"
+  },
+  "streams_step_video": {
+    "message": "{height}pの最初の数秒を読み込み中"
+  },
+  "streams_step_picture": {
+    "message": "映像を開始中"
+  },
+  "streams_step_better": {
+    "message": "{from}p、{to}pを読み込み中"
+  },
+  "streams_step_wait": {
+    "message": "続きの映像を待っています"
+  },
+  "streams_step_restart": {
+    "message": "配信が止まったため再開しています"
+  },
+  "streams_tried": {
+    "message": "{n}回試行: {why}"
+  },
+  "streams_no_access": {
+    "message": "ブラウザーはFramegenに一部のサイトの読み取りだけを許可しています。拡張機能の詳細で、サイトへのアクセスを「すべてのサイト」にしてください。"
+  },
+  "streams_no_access_there": {
+    "message": "Framegenはまだ{site}で動作できません。拡張機能の詳細で、サイトへのアクセスを「すべてのサイト」にしてから再試行してください。"
+  },
   "streams_retry": {
     "message": "再試行"
   },

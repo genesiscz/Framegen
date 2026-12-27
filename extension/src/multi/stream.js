@@ -16,8 +16,8 @@ const MAIN = { maxBufferLength: 20, maxMaxBufferLength: 30, backBufferLength: 10
 
 export class StreamVideo {
   /** `variant` from sources.js; `onFatal(reason)` when it cannot go on by itself (the address expired, the stream ended). */
-  constructor({ variant, vod = false, main = false, journal, label, onFatal = () => {} }) {
-    Object.assign(this, { variant, vod, journal, label, onFatal });
+  constructor({ variant, vod = false, main = false, journal, label, onFatal = () => {}, onStep = () => {}, onWaiting = () => {} }) {
+    Object.assign(this, { variant, vod, journal, label, onFatal, onStep });
     this.video = document.createElement('video');
     this.video.muted = true;
     this.video.playsInline = true;
@@ -29,6 +29,8 @@ export class StreamVideo {
     this.stalls = 0;
     this.madeAt = performance.now();
     this.firstFrame = new Promise(resolve => this.video.addEventListener('playing', () => { this.firstFrameMs ??= performance.now() - this.madeAt; resolve(); }, { once: true }));
+    this.video.addEventListener('waiting', () => { if (this.firstFrameMs !== undefined) onWaiting(true); });
+    for (const type of ['playing', 'timeupdate']) this.video.addEventListener(type, () => onWaiting(false));
     this.video.addEventListener('waiting', () => { if (this.firstFrameMs !== undefined && !this.video.seeking) { this.stalls++; this.journal.note('stall', { label: this.label, height: this.variant.height, position: +this.video.currentTime.toFixed(1) }); } });
   }
 
@@ -38,7 +40,8 @@ export class StreamVideo {
     if (!Lib.isSupported()) throw new Error('this browser cannot play HLS');
     const hls = this.hls = new Lib({ ...CONFIG, ...(this.main ? MAIN : SMALL), ...(position !== null && { startPosition: position }) });
     let recovered = 0;
-    hls.on(Lib.Events.FRAG_LOADED, (_, d) => { this.bytes += d.frag?.stats?.loaded || 0; });
+    hls.on(Lib.Events.LEVEL_LOADED, () => { if (!this.bytes) this.onStep('video'); });
+    hls.on(Lib.Events.FRAG_LOADED, (_, d) => { if (!this.bytes) this.onStep('picture'); this.bytes += d.frag?.stats?.loaded || 0; });
     hls.on(Lib.Events.ERROR, (_, d) => {
       if (this.dead) return;
       if (!d.fatal) return;
@@ -46,6 +49,7 @@ export class StreamVideo {
       if (d.type === Lib.ErrorTypes.MEDIA_ERROR && recovered++ < 2) { hls.recoverMediaError(); return; }
       this.onFatal(d.details);
     });
+    this.onStep('playlist');
     hls.loadSource(this.variant.url);
     hls.attachMedia(this.video);
     this.play();

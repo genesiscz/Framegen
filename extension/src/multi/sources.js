@@ -61,14 +61,40 @@ export function pickVariant(variants, height) {
 }
 
 // ---- lookups ----
+// One question may take this long before it is asked again: Kick answers in 0.05 to 2 s, also on a very busy computer.
+const ANSWER_MS = 7000;
+const late = () => Object.assign(new Error('no answer in ' + ANSWER_MS / 1000 + ' s'), { late: true });
+async function direct(url, init) {
+  const post = init?.method === 'POST';
+  const r = await fetch(url, { method: post ? 'POST' : 'GET', body: post ? init.body : undefined, headers: post ? { 'Content-Type': 'application/json' } : undefined, credentials: 'omit', signal: AbortSignal.timeout(ANSWER_MS) });
+  return { status: r.status, text: await r.text() };
+}
+const onKick = () => /(^|\.)kick\.com$/.test(globalThis.location?.hostname || '');
 async function get(url, init) {
-  const answer = await chrome.runtime.sendMessage({ type: 'fcStreamFetch', url, init });
+  // a Kick page may read Kick's answers itself, which spares waking the background script
+  if (onKick()) { try { return await direct(url, init); } catch (e) { if (e.name === 'TimeoutError') throw late(); /* refused: the way below */ } }
+  let timer;
+  const answer = await Promise.race([chrome.runtime.sendMessage({ type: 'fcStreamFetch', url, init }), new Promise((_, reject) => { timer = setTimeout(() => reject(late()), ANSWER_MS); })]).finally(() => clearTimeout(timer));
   if (!answer) throw new Error('the extension did not answer');
+  if (answer.noAccess) throw Object.assign(new Error('no access to ' + new URL(url).hostname), { code: 'access' });
   if (answer.error) throw new Error(answer.error);
   return answer;
 }
 const json = async (url, init) => { const r = await get(url, init); if (r.status !== 200) throw Object.assign(new Error('status ' + r.status), { status: r.status }); return JSON.parse(r.text); };
 export const lookup = { get, json };
+
+const TRIES = 3;
+/** Asks again when an answer does not come or fails on the way; an answer that says no (it has a `code`) is final.
+ * `onAgain(n, of, why)` is told before each new try. */
+export async function withTries(ask, onAgain = () => {}, pauseMs = 700) {
+  for (let n = 1; ; n++) {
+    try { return await ask(); } catch (e) {
+      if (e.code || n >= TRIES) throw Object.assign(e, { tries: n });
+      onAgain(n + 1, TRIES, e.message);
+      await new Promise(done => setTimeout(done, pauseMs * n));
+    }
+  }
+}
 
 export const playsHere = (source, site) => source.site === 'kick' || site === 'twitch';
 
@@ -81,10 +107,11 @@ const gql = async (query, variables) => {
 
 /** Everything needed to play a source: { name, title, avatar, viewers, startedAt, variants, chat }. Throws an Error whose
  * `code` is 'offline', 'missing' or 'restricted' when there is nothing to play. */
-export async function resolve(source) {
+export async function resolve(source, onStep = () => {}) {
   const info = source.site === 'kick' ? await kick(source) : await twitch(source);
   if (!info.master) throw Object.assign(new Error('offline'), { code: 'offline', info });
-  const r = source.site === 'twitch' ? await fetch(info.master, { credentials: 'omit' }).then(async a => ({ status: a.status, text: await a.text() })) : await get(info.master);
+  onStep('list');
+  const r = source.site === 'twitch' ? await fetch(info.master, { credentials: 'omit', signal: AbortSignal.timeout(ANSWER_MS) }).then(async a => ({ status: a.status, text: await a.text() })) : await get(info.master);
   if (r.status !== 200) throw Object.assign(new Error('playlist status ' + r.status), { code: r.status === 403 ? 'restricted' : 'offline', info });
   const variants = parseMaster(r.text, info.master);
   if (!variants.length) throw Object.assign(new Error('no playable quality'), { code: 'restricted', info });

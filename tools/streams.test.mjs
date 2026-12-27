@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { parseSource, keyOf, fromKey, pageUrl, parseMaster, pickVariant, playsHere, resolve } from '../extension/src/multi/sources.js';
+import { parseSource, keyOf, fromKey, pageUrl, parseMaster, pickVariant, playsHere, resolve, withTries } from '../extension/src/multi/sources.js';
 import { kickMessage, parseIrc, twitchMessage, ChatLog } from '../extension/src/multi/chat.js';
 import { fit, freePlace, resize, RATIO, MIN_W } from '../extension/src/multi/layout.js';
 
@@ -65,6 +65,30 @@ test('a channel that is offline or unknown says which', async t => {
   globalThis.chrome = { runtime: { sendMessage: async m => answers[m.url.split('/').pop()] } };
   await assert.rejects(resolve(parseSource('offline1')), e => e.code === 'offline' && e.info.name === 'Off');
   await assert.rejects(resolve(parseSource('nobody1')), e => e.code === 'missing');
+});
+
+test('on a Kick page the answers come from the page itself, so access to kick.com is enough', async t => {
+  const saved = { chrome: globalThis.chrome, location: globalThis.location, fetch: globalThis.fetch };
+  t.after(() => Object.assign(globalThis, saved));
+  const asked = [];
+  Object.defineProperty(globalThis, 'location', { value: { hostname: 'kick.com' }, configurable: true, writable: true });
+  globalThis.chrome = { runtime: { sendMessage: async () => { throw new Error('the background script is not needed'); } } };
+  globalThis.fetch = async (url, init) => { asked.push([url, init.credentials]); return new Response(url.includes('/api/v2/') ? JSON.stringify({ user: { username: 'A' }, livestream: {}, playback_url: 'https://a.playback.live-video.net/api/video/v1/x.m3u8' }) : MASTER); };
+  assert.equal((await resolve(parseSource('some-one'))).variants.length, 3);
+  assert.deepEqual(asked.map(a => a[1]), ['omit', 'omit']);
+});
+
+test('a question that fails on the way is asked again, an answer that says no is final', async () => {
+  let asked = 0;
+  const told = [];
+  assert.equal(await withTries(async () => { if (++asked < 3) throw new Error('Failed to fetch'); return 'yes'; }, (n, of, why) => told.push([n, of, why]), 1), 'yes');
+  assert.deepEqual(told, [[2, 3, 'Failed to fetch'], [3, 3, 'Failed to fetch']]);
+  asked = 0;
+  await assert.rejects(withTries(async () => { asked++; throw new Error('Failed to fetch'); }, undefined, 1), e => e.tries === 3);
+  assert.equal(asked, 3);
+  asked = 0;
+  await assert.rejects(withTries(async () => { asked++; throw Object.assign(new Error('offline'), { code: 'offline' }); }, undefined, 1), e => e.code === 'offline');
+  assert.equal(asked, 1);
 });
 
 test('a past Kick stream comes from the address its page gives for link previews', async t => {
@@ -139,8 +163,8 @@ test('the background script fetches Kick\'s stream answers for this extension on
   const listeners = [], asked = [];
   const event = { addListener: fn => listeners.push(fn) };
   vm.runInNewContext(readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8'), {
-    chrome: { runtime: { id: 'me', onMessage: event, onInstalled: { addListener() {} }, getURL: p => p } }, AbortSignal,
-    fetch: async (url, init) => { asked.push([url, init]); return { status: 200, text: async () => 'body' }; },
+    chrome: { runtime: { id: 'me', onMessage: event, onInstalled: { addListener() {} }, getURL: p => p }, permissions: { contains: async ({ origins }) => origins[0] === 'https://kick.com/*' } }, AbortSignal, URL,
+    fetch: async (url, init) => { asked.push([url, init]); if (url.includes('.playback.live-video.net')) throw new TypeError('Failed to fetch'); return { status: 200, text: async () => 'body' }; },
   });
   const ask = (url, sender = { id: 'me' }, init) => new Promise(done => { if (!listeners.some(fn => fn({ type: 'fcStreamFetch', url, init }, sender, done) === true)) setTimeout(() => done(null), 5); });
   assert.deepEqual({ ...(await ask('https://kick.com/api/v2/channels/haiset')) }, { status: 200, text: 'body' });
@@ -150,4 +174,8 @@ test('the background script fetches Kick\'s stream answers for this extension on
   for (const url of ['https://kick.com/api/v2/channels/haiset/../../../settings', 'https://kick.com/api/v1/user', 'https://evil.example/https://kick.com/api/v2/channels/a', 'http://kick.com/api/v2/channels/haiset', 'https://gql.twitch.tv/gql', 'file:///etc/passwd', 'https://evil.example/.playback.live-video.net/api/video/v1/x']) assert.equal((await ask(url)).error, 'address not allowed', url);
   assert.equal(await ask('https://kick.com/api/v2/channels/haiset', { id: 'other' }), null);
   assert.equal(asked.length, 2);
+  // the browser's "On specific sites" with kick.com only: the failure says what is missing
+  const refused = await ask('https://a.us-west-2.playback.live-video.net/api/video/v1/x.m3u8');
+  assert.match(refused.error, /Failed to fetch/);
+  assert.equal(refused.noAccess, true);
 });
