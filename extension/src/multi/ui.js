@@ -22,6 +22,7 @@ const CSS = `
   .site{width:7px;height:7px;border-radius:2px;flex:none;background:#53fc18}
   .site[data-site=twitch]{background:#a970ff}
 
+  .win,.chat{z-index:1}
   .win{position:absolute;pointer-events:auto;border-radius:8px;overflow:hidden;background:#0d0e0f;cursor:pointer;
     box-shadow:0 6px 24px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.12);touch-action:none;user-select:none}
   .win[data-moving]{cursor:grabbing;box-shadow:0 14px 40px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.3)}
@@ -36,6 +37,7 @@ const CSS = `
   .win[data-state=loading] .bar{opacity:1}
   .spin{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#19c37d;animation:spin .8s linear infinite}
   @keyframes spin{to{transform:rotate(1turn)}}
+  .stage[data-floating] .foot,.stage[data-floating] .top{display:none}
   .stage .busy{display:flex;align-items:center;gap:8px;position:absolute;z-index:4;right:12px;top:12px;height:30px;padding:0 12px 0 8px;border-radius:15px;background:rgba(12,14,18,.78);font-size:12px}
   .stage .busy .spin{width:14px;height:14px;border-width:2px}.stage[data-awake] .busy{top:48px}
   .say button{padding:5px 10px;border-radius:5px;background:#2a2e33;color:#fff}
@@ -230,6 +232,19 @@ export class Stage {
     for (const type of ['click', 'dblclick', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'contextmenu']) this.host.addEventListener(type, e => e.stopPropagation());
   }
   busy(text) { this.busyText.textContent = text || ''; this.busyEl.hidden = !text; }
+  /** Over the page at the place `r`, not inside the site's player: a new page would take the player, and the video in it, away. */
+  float(layer, r) {
+    if (this.host.parentNode !== layer) { if (this.host.isConnected) move(layer, this.host); else layer.append(this.host); this.floating = true; this.stage.dataset.floating = ''; }
+    if (r) Object.assign(this.host.style, { inset: 'auto', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', zIndex: 0, borderRadius: '12px', overflow: 'hidden', pointerEvents: 'auto' });
+  }
+  fade(done) { this.fading = done; this.host.style.transition = 'opacity .35s'; this.host.style.opacity = '0'; this.host.style.pointerEvents = 'none'; setTimeout(() => this.settle(), 380); }
+  /** Back to the plain place inside a player; a fade under way ends now. */
+  settle() {
+    const done = this.fading;
+    this.fading = null;
+    if (this.floating || done) { this.floating = false; delete this.stage.dataset.floating; this.host.style.cssText = 'position:absolute;inset:0;z-index:2147482000;display:block'; }
+    done?.();
+  }
   attach(box) { if (this.host.parentNode !== box) { if (this.host.isConnected) move(box, this.host); else box.append(this.host); } }
   describe({ source, info, homeName }) {
     this.siteEl.dataset.site = source.site;

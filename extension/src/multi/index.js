@@ -1,7 +1,12 @@
 // Up to four more streams beside the one the page is about (fork only): Kick's on both sites, Twitch's on Twitch. Each is one
-// small <video> in a window the viewer moves and sizes. A click makes it the main one: its picture moves into the site's
-// player at once, its chat, read all the time, covers the site's chat, and the better quality replaces the small one when
-// it plays. The site's own player pauses meanwhile and is a small window like the others.
+// small <video> in a window the viewer moves and sizes. A click makes it the main one: its picture moves over the site's
+// player at once and its chat, read all the time, covers the site's chat.
+//
+// A channel of the page's own site then opens its real page underneath, through the site's own router: when the site's player
+// plays it in a good quality, the window's picture fades out, and everything is the site's own: rewinding, controls, chat.
+// The channel that was left takes the window's place. The same happens on back and forward, so the streams stay the same
+// ones whichever way the viewer goes. A stream without such a page here (another site's, a past one) stays on the stage
+// over the site's player, which pauses and is a window meanwhile.
 //
 // What it costs is kept down: nothing is loaded before the first stream; small windows take a small quality and keep a few
 // seconds; in a hidden tab they stop; Framegen works on the main video only. __framegenMultiLog() has every step with its time.
@@ -19,16 +24,19 @@ const TAB_KEY = 'framegen.streams';
 const HANDOFF_KEY = 'fcStreamsHandoff';       // the windows to open on another site's page, see watchThere()
 const HIDDEN_HOLD_MS = 15_000;
 const REFRESH_MS = 90_000;
+const GOOD_HEIGHT = 720;                      // the site's player starts small: it is shown from this quality on ...
+const GOOD_WAIT_MS = 6000;                     // ... or when it has played this long
+const ARRIVE_MAX_MS = 25_000;
 const DEFAULTS = { small: 360, main: 0, fullChat: false };
 
 const SITES = {
   kick: {
     host: /(^|\.)kick\.com$/, player: ['#injected-channel-player', '#injected-embedded-channel-player-video'], chat: '#channel-chatroom',
-    row: '#sidebar-wrapper a[href^="/"]', bar: '[data-testid="navbar-display-language"], header button[data-testid="login"]', barSide: -1,
+    row: '#sidebar-wrapper a[href^="/"]', bar: 'header nav a, header nav button',
   },
   twitch: {
     host: /(^|\.)twitch\.tv$/, player: ['.persistent-player .video-player__container', '.video-player__container'], chat: '.chat-shell',
-    row: '#side-nav a.side-nav-card__link, #side-nav [data-a-target="side-nav-card"] a, #side-nav a[data-a-id^="recommended-channel"], #side-nav a[data-a-id^="followed-channel"]', bar: '[data-a-target="nav-search-box"], .top-nav__search-container', barSide: 1,
+    row: '#side-nav a.side-nav-card__link, #side-nav [data-a-target="side-nav-card"] a, #side-nav a[data-a-id^="recommended-channel"], #side-nav a[data-a-id^="followed-channel"]', bar: '[data-a-target="nav-search-box"], .top-nav__search-container',
   },
 };
 
@@ -38,12 +46,14 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   const site = SITES[siteName], journal = createJournal(log);
   const settings = { ...DEFAULTS }, entries = new Map();   // key -> { key, source, info, win, stream, next, chat, sound, home, error }
   let places = [], homeKey = null, mainKey = null, ready = false, holdTimer = null, leaving = null;
+  let arriving = null;                                     // the window whose real page is opening underneath: { entry, since, fresh, playsAt, muted }
 
   // ---- the page ----
   const homeSource = () => parseSource(location.href, siteName);
   const box = () => { for (const s of site.player) { const n = document.querySelector(s); if (n && n.offsetWidth > 200) return n; } return null; };
   const siteVideo = () => [...(box()?.querySelectorAll('video') || [])].filter(v => v.readyState > 0 && !v.loop).sort((a, b) => b.offsetWidth - a.offsetWidth)[0] || null;
-  const smallOnes = () => [...entries.values()].filter(e => e.key !== mainKey);
+  const isMain = e => e.key === mainKey || arriving?.entry === e;
+  const smallOnes = () => [...entries.values()].filter(e => !isMain(e));
 
   // ---- the surface ----
   const { host, root } = shadowHost('framegen-streams');
@@ -64,7 +74,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     onPromote: key => { panel.toggle(false); promote(key); }, onRemove: key => remove(key), onSettings: saveSettings, numbers: describeNumbers });
 
   // ---- what is remembered ----
-  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify([...entries.values()].filter(e => !e.home).map(e => e.key))); } catch { /* no storage */ } };
+  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify({ home: homeKey, keys: [...entries.values()].filter(e => !e.home && e !== arriving?.entry).map(e => e.key) })); } catch { /* no storage */ } };
   const savePlaces = () => {
     places = smallOnes().map(e => ({ x: e.win.place.x / innerWidth, y: e.win.place.y / innerHeight, w: e.win.place.w / innerWidth }));
     persist();
@@ -92,6 +102,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (smallOnes().filter(e => !e.home).length >= MAX_SMALL) { panel.say(t('streams_max')); if (panel.node.hidden) panel.toggle(true), panel.say(t('streams_max')); return false; }
     const e = makeEntry(source, place || newPlace());
     journal.say('add', 'adding ' + key, { key });
+    if (hasPage(source)) document.dispatchEvent(new CustomEvent('framegen-prepare-channel', { detail: '/' + source.id }));
     load(e);
     tabState();
     changed();
@@ -135,7 +146,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
       await setQuality(e);
       if (entries.get(e.key) !== e) return;
       journal.time('add to picture', performance.now() - t0);
-      if (e.key === mainKey) chatPanel.show(e);
+      if (isMain(e)) chatPanel.show(e);
     } catch (error) {
       if (entries.get(e.key) !== e) return;
       e.info = error.info || e.info;
@@ -152,12 +163,12 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (e.stream) return;
     e.win.state('loading', t(key, values));
     e.win.count(e.note);
-    if (e.key === mainKey) stage.busy(t(key, values));
+    if (isMain(e)) stage.busy(t(key, values));
   }
   /** Brings a stream to the quality its place asks for. The new video starts unseen beside the old one and takes over when
    * it shows the same moment, so nothing goes black. */
   async function setQuality(e) {
-    const main = e.key === mainKey, variant = pickVariant(e.info?.variants || [], main ? settings.main : settings.small);
+    const main = isMain(e), variant = pickVariant(e.info?.variants || [], main ? settings.main : settings.small);
     if (!variant) return;
     e.next?.destroy();
     e.next = null;
@@ -199,14 +210,14 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   /** A picture that stands still for more than a moment says that it waits. */
   function waiting(e, stream, on) {
     if (stream !== e.stream || entries.get(e.key) !== e) return;
-    if (on) { e.waitTimer ??= setTimeout(() => { e.waits = true; if (e.key === mainKey) stage.busy(t('streams_step_wait')); else e.win.state('waiting', t('streams_step_wait')); }, 600); return; }
+    if (on) { e.waitTimer ??= setTimeout(() => { e.waits = true; if (isMain(e)) stage.busy(t('streams_step_wait')); else e.win.state('waiting', t('streams_step_wait')); }, 600); return; }
     clearTimeout(e.waitTimer);
     e.waitTimer = null;
     if (!e.waits) return;
     e.waits = false;
-    if (e.key === mainKey) stage.busy(''); else e.win.state('playing');
+    if (isMain(e)) stage.busy(arriving ? arrivalText(e) : ''); else e.win.state('playing');
   }
-  const screenOf = e => (e.key === mainKey ? stage.screen : e.win.screen);
+  const screenOf = e => (isMain(e) ? stage.screen : e.win.screen);
 
   function failed(e, stream, reason) {
     if (entries.get(e.key) !== e || (stream !== e.stream && stream !== e.next)) return;
@@ -216,7 +227,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     e.retries.push(now);
     journal.say('restart', `${e.key} stopped (${reason}), starting it again`, { key: e.key, reason });
     e.win.state('loading', t('streams_step_restart'));
-    if (e.key === mainKey) stage.busy(t('streams_step_restart'));
+    if (isMain(e)) stage.busy(t('streams_step_restart'));
     // a new address: Kick's and Twitch's run out, and a stream that ended says so now
     setTimeout(() => {
       if (entries.get(e.key) !== e) return;
@@ -242,6 +253,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   function remove(key) {
     const e = entries.get(key);
     if (!e) return;
+    if (arriving?.entry === e) return;
     if (key === mainKey) { goHome(); if (entries.get(key) !== e || key === mainKey) return; }
     dispose(e);
     journal.say('remove', 'closed ' + key, { key });
@@ -262,23 +274,24 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     const v = e.stream?.video;
     if (!v) return;
     v.volume = volume.level;
-    v.muted = e.key === mainKey ? volume.muted : !e.sound;
+    v.muted = isMain(e) ? volume.muted : !e.sound;
   }
 
   // ---- the switch ----
   function promote(key) {
     const e = entries.get(key);
-    if (!e || key === mainKey) return;
+    if (!e || isMain(e)) return;
     if (e.home) { goHome(); return; }
     if (!playsHere(e.source, siteName)) { watchThere(e); return; }
     if (e.error && !e.stream) { load(e); return; }                      // nothing to show: another try instead
+    if (hasPage(e.source)) { switchPage(e); return; }
     const target = box();
     if (!target) { openPage(e.source); return; }           // a page without a player: nothing to put it into
     const t0 = performance.now(), place = e.win.place;
     onMain('leaving');
     stage.busy('');
     const before = mainKey ? entries.get(mainKey) : null;
-    if (!before) demoteHome(place);
+    if (!before) windowForHome(homeSource(), place, true);
     leaving = null;
     mainKey = key;
     if (before) toWindow(before, place);
@@ -309,11 +322,12 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     applySound(e);
     e.win.describe(e);
   }
-  /** The site's own stream goes into a small window: its last picture first, then a small video of its own. */
-  function demoteHome(place) {
-    const v = siteVideo(), source = homeSource();
-    if (v) volume = { level: v.volume, muted: v.muted };
-    const e = source && !entries.has(homeKey) ? makeEntry(source, place, { home: true }) : null;
+  /** The site's own stream goes into a small window: its last picture first, then a small video of its own. `home`: the page
+   * stays on it, so its window is the way back. */
+  function windowForHome(source, place, home) {
+    const v = siteVideo();
+    if (v && !silenced.has(v)) volume = { level: v.volume, muted: v.muted };
+    const e = source && !entries.has(keyOf(source)) ? makeEntry(source, place, { home }) : null;
     if (e && v?.videoWidth) {
       try {
         const c = el('canvas', { width: 480, height: Math.round(480 * v.videoHeight / v.videoWidth) });
@@ -362,12 +376,132 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     };
     look();
   }
-  function hideStage() { stage.busy(''); delete stage.stage.dataset.cover; stage.video = null; stage.host.remove(); }
+  function hideStage() { stage.busy(''); stage.settle(); delete stage.stage.dataset.cover; stage.video = null; stage.host.remove(); }
   function settled(e) {
+    if (arriving?.entry === e && e.stream) { stage.busy(arrivalText(e)); stage.video = e.stream.video; applySound(e); return; }
     if (e.key !== mainKey || !e.stream) return;
     stage.busy('');
     stage.video = e.stream.video;
     applySound(e);
+    onMain('ready');
+  }
+  // ---- the switch to a channel's real page ----
+  const hasPage = source => source.site === siteName && source.kind === 'live';
+  const arrivalText = e => t('streams_step_page', { name: e.info?.name || e.source.id });
+  function openChannel(id) {
+    const path = '/' + id;
+    if (!document.dispatchEvent(new CustomEvent('framegen-open-channel', { detail: path, cancelable: true }))) return;      // page-router.js
+    const link = [...document.querySelectorAll('a[href]')].find(a => a.getAttribute('href') === path);
+    if (link) { link.click(); return; }
+    if (siteName === 'twitch') { history.pushState({ key: Math.random().toString(36).slice(2, 8) }, '', path); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); return; }
+    location.assign(path);
+  }
+  function switchPage(e) {
+    const t0 = performance.now();
+    arrive(e, homeSource());
+    openChannel(e.source.id);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      journal.time('switch', performance.now() - t0);
+      journal.say('switch', `${e.key} is the main stream, on screen after ${Math.round(performance.now() - t0)} ms, chat with ${e.chat?.messages.length ?? 0} messages; its page opens`, { key: e.key });
+    }));
+  }
+  /** The window `e` covers the site's player until that one plays the same channel. `left` is the stream the page showed. */
+  function arrive(e, left) {
+    stage.settle();
+    onMain('leaving');
+    if (arriving) cancelArrival();
+    const place = e.win.place, before = mainKey ? entries.get(mainKey) : null, r = box()?.getBoundingClientRect();
+    if (e.home) e.home = false;
+    if (before) { mainKey = null; toWindow(before, place); hideStage(); } else if (left && keyOf(left) !== e.key) windowForHome(left, place, false);
+    leaving = null;
+    const v = siteVideo(), a = { entry: e, since: performance.now(), fresh: null, playsAt: null, rect: r };
+    arriving = a;
+    // the site often keeps its <video> and gives it the new stream: `fresh` is when it lets go of the old one
+    if (v) { watchVideo(a, v); v.pause(); }
+    e.win.node.remove();
+    stage.describe({ ...e, homeName: null });
+    stage.float(layer, r);
+    if (e.stream) { move(stage.screen, e.stream.video); stage.video = e.stream.video; if (e.stream.video.paused) e.stream.play(); }
+    e.sound = false;
+    applySound(e);
+    chatPanel.show(e);
+    stage.busy(arrivalText(e));
+    if (e.stream) setQuality(e); else if (e.error) load(e);
+    if (before) setQuality(before);
+    savePlaces();
+    follow();
+    tick();
+    changed();
+  }
+  function cancelArrival() {
+    const e = arriving.entry, v = arriving.video;
+    arriving = null;
+    if (v && silenced.has(v)) soundBack(v);
+    stage.busy('');
+    chatPanel.hide();
+    hideStage();
+    if (entries.get(e.key) === e) { toWindow(e, newPlace()); if (e.stream) setQuality(e); }
+  }
+  // the new page is built around the picture: it follows the place of the player from frame to frame
+  function follow() {
+    const a = arriving;
+    if (!a) return;
+    const r = box()?.getBoundingClientRect();
+    if (r && r.width > 200) a.rect = r;
+    stage.float(layer, a.rect);
+    look(a);
+    requestAnimationFrame(follow);
+  }
+  function watchVideo(a, v) {
+    Object.assign(a, { video: v, src: v.currentSrc, time: v.currentTime });
+    for (const type of ['emptied', 'loadedmetadata']) v.addEventListener(type, () => { if (arriving === a) a.fresh = performance.now(); });
+    for (const type of ['play', 'playing', 'volumechange']) v.addEventListener(type, () => { if (arriving === a && a.fresh !== null) silence(a, v); });
+  }
+  /** One sound: the site's player stays silent until its picture shows. It must not take that for the viewer's wish and keep it,
+   * so it does not hear of the change (hushed), and gets back what it had set itself. */
+  const silenced = new WeakSet();                        // the site's videos that are muted by this, not by the viewer
+  function silence(a, v) {
+    if (v.muted) return;
+    silenced.add(v);
+    hush(v);
+    v.muted = true;
+  }
+  /** The sound the viewer had before the switch. Where the site muted itself, it hears of the change and shows it. */
+  function soundBack(v) {
+    if (silenced.delete(v)) hush(v);
+    v.volume = volume.level;
+    v.muted = volume.muted;
+  }
+  let hushed = null;
+  function hush(v) { clearTimeout(hushed?.timer); hushed = { video: v, timer: setTimeout(() => { hushed = null; }, 400) }; }
+  addEventListener('volumechange', e => { if (hushed && e.target === hushed.video) e.stopImmediatePropagation(); }, true);
+  function look(a) {
+    const now = performance.now(), e = a.entry, v = homeKey === e.key ? siteVideo() : null;
+    if (now - a.since > ARRIVE_MAX_MS && !(v && !v.paused)) {
+      // the site's player does not start: the picture stays, as for a stream without a page
+      // on its page: the site may be asking the viewer something (an age, a sign-in), which must be seen
+      if (homeKey === e.key) { handOver(a, v); return; }
+      { journal.say('page-slow', e.key + ': the page did not open, loading it', { key: e.key }); arriving = null; tabState(); location.assign(pageUrl(e.source)); return; }
+    }
+    if (!v) return;
+    if (a.video !== v) { watchVideo(a, v); a.fresh ??= now; }
+    if (v.currentSrc !== a.src || v.currentTime < a.time - 1) a.fresh ??= now;
+    if (a.fresh === null || v.paused || v.readyState < 3 || v.currentTime < 0.1) return;
+    silence(a, v);
+    a.playsAt ??= now;
+    if (v.videoHeight < Math.min(GOOD_HEIGHT, e.next?.variant.height || e.stream?.variant.height || GOOD_HEIGHT) && now - a.playsAt < GOOD_WAIT_MS) return;
+    handOver(a, v);
+  }
+  function handOver(a, v) {
+    const e = a.entry;
+    arriving = null;
+    if (e.stream) e.stream.video.muted = true;
+    if (v) soundBack(v);
+    chatPanel.hide();
+    stage.busy('');
+    journal.time('to the site\'s player', performance.now() - a.since);
+    journal.say('page', `${e.key}: the site's own player took over after ${((performance.now() - a.since) / 1000).toFixed(1)} s, ${v ? 'in ' + v.videoHeight + 'p' : 'without a picture yet'}`, { key: e.key, height: v?.videoHeight ?? null });
+    stage.fade(() => { if (!arriving && !mainKey) hideStage(); dispose(e); tabState(); changed(); });
     onMain('ready');
   }
   function openPage(source) {
@@ -391,6 +525,16 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (next === homeKey) return;
     const previous = homeKey;
     homeKey = next;
+    const same = entries.get(next);
+    if (arriving && arriving.entry === same) { journal.note('page', { from: previous, to: next }); tabState(); return; }
+    if (same && hasPage(same.source)) {                    // back, forward, or a click in the site's list: the same exchange
+      for (const e of entries.values()) if (e !== same) e.home = false;
+      journal.note('page', { from: previous, to: next, exchange: true });
+      arrive(same, fromKey(previous));
+      tabState();
+      return;
+    }
+    if (arriving) cancelArrival();
     if (mainKey) {
       const e = entries.get(mainKey);
       onMain('leaving');
@@ -401,27 +545,10 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     }
     if (leaving) { const e = leaving; leaving = null; hideStage(); dispose(e); }
     for (const e of entries.values()) e.home = false;      // the former page's stream is a window like the others now
-    const same = entries.get(next);
-    if (same) waitForPlayer(same);
     journal.note('page', { from: previous, to: next });
     tabState();
     changed();
   }
-  /** The viewer opened the page of a stream that is in a window: its picture stays on until the page's player has one. */
-  function waitForPlayer(e) {
-    const t0 = performance.now();
-    const look = () => {
-      if (entries.get(e.key) !== e || homeKey !== e.key) return;
-      const target = box();
-      if (!target) { if (performance.now() - t0 < 10_000) setTimeout(look, 100); return; }
-      e.win.node.remove();
-      stage.attach(target);
-      if (e.stream) { move(stage.screen, e.stream.video); stage.video = e.stream.video; if (e.stream.video.paused) e.stream.play(); }
-      cover(e, t0);
-    };
-    look();
-  }
-
   function tick() {
     if (location.href !== href) navigated();
     for (const e of smallOnes()) e.win.count(e.note);
@@ -431,26 +558,31 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
       if (target) stage.attach(target);
       stage.refresh();
     }
+    if (arriving) placeChat();
     if (mainKey) {
       const v = siteVideo();
       if (v && !v.paused) v.pause();                        // the site started its player again under the stage
-      const c = document.querySelector(site.chat), r = c?.getBoundingClientRect();
-      const visible = !!r && r.width > 120 && r.height > 120 && !document.fullscreenElement;
-      chatPanel.node.hidden = !visible;
-      if (visible) chatPanel.put(r);
+      placeChat();
     }
-    const bar = [...document.querySelectorAll(site.bar)].find(n => n.offsetWidth), r = bar?.getBoundingClientRect();
+    // right of the last thing in the middle of the top bar: at the end of it are the viewer's own buttons
+    const bar = [...document.querySelectorAll(site.bar)].filter(n => n.offsetWidth && (n.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? true)).map(n => n.getBoundingClientRect()).sort((a, b) => b.right - a.right)[0], r = bar;
     const show = !document.fullscreenElement;
     panel.button.hidden = !show;
-    if (show) panel.put(r ? (site.barSide < 0 ? r.left - 46 : r.right + 10) : innerWidth - 60, r ? Math.max(4, r.top + (r.height - 36) / 2) : 12);
+    if (show) panel.put(r ? r.right + 10 : innerWidth / 2 + 260, r ? Math.max(4, r.top + (r.height - 36) / 2) : 12);
     panel.count();
   }
 
-  function changed() { if (ready) panel.render([...entries.values()].filter(e => e.key !== mainKey || !e.home)); }
+  function placeChat() {
+    const r = document.querySelector(site.chat)?.getBoundingClientRect(), visible = !!r && r.width > 120 && r.height > 120 && !document.fullscreenElement;
+    if (!visible && arriving) return;                      // the page is being built: the chat stays where it was
+    chatPanel.node.hidden = !visible;
+    if (visible) chatPanel.put(r);
+  }
+  function changed() { if (ready) panel.render([...entries.values()].filter(e => arriving?.entry !== e && (e.key !== mainKey || !e.home))); }
 
   // ---- numbers ----
   function numbers() {
-    return { streams: [...entries.values()].map(e => ({ key: e.key, main: e.key === mainKey, home: e.home, ...(e.stream?.numbers() || { error: e.error }), chat: e.chat?.messages.length ?? null })), times: journal.times(), chats: chats.numbers(), heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null };
+    return { streams: [...entries.values()].map(e => ({ key: e.key, main: isMain(e), arriving: arriving?.entry === e, home: e.home, ...(e.stream?.numbers() || { error: e.error }), chat: e.chat?.messages.length ?? null })), times: journal.times(), chats: chats.numbers(), heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : null };
   }
   function describeNumbers() {
     const n = numbers();
@@ -478,6 +610,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     else for (const e of entries.values()) if (e.held) { e.held = false; e.stream?.resume(); }
   });
   setInterval(tick, 500);
+  // back and forward: before the page is rebuilt, while the site's player still has the picture of the stream that is left
+  try { globalThis.navigation?.addEventListener('currententrychange', () => tick()); } catch { /* the 500 ms above */ }
   setInterval(() => {
     if (document.hidden) return;
     for (const e of entries.values()) if (e.stream && e.source.kind === 'live') resolve(e.source).then(info => { if (entries.get(e.key) === e) { e.info = { ...info, variants: e.info.variants }; e.win.describe(e); changed(); } }).catch(() => {});
@@ -488,7 +622,13 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (Array.isArray(saved?.places)) places = saved.places.filter(p => [p?.x, p?.y, p?.w].every(Number.isFinite)).slice(0, MAX_SMALL + 1);
     ready = true;
     let keys = [];                                          // before tick(), which writes the list of this page
-    try { keys = JSON.parse(sessionStorage.getItem(TAB_KEY) || '[]'); } catch { /* none */ }
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(TAB_KEY) || 'null');
+      keys = kept?.keys || [];
+      // a page load to a stream that was in a window (back out of another site, a slow router): the exchange as above
+      const now = homeSource(), nowKey = now && keyOf(now);
+      if (kept?.home && kept.home !== nowKey && keys.includes(nowKey)) keys = keys.map(k => (k === nowKey ? kept.home : k));
+    } catch { /* none */ }
     tick();
     const handoff = stored?.[HANDOFF_KEY];
     if (handoff && handoff.to === homeKey) {
@@ -502,7 +642,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
 
   return {
     /** whether another stream than the page's is on the stage; then only its video is Framegen's */
-    staged: () => !!(mainKey || leaving),
+    staged: () => !!(mainKey || leaving || arriving),
     video: () => (mainKey && !entries.get(mainKey)?.next ? entries.get(mainKey)?.stream?.video || null : null),
     numbers,
   };

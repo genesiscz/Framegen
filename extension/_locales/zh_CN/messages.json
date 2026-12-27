@@ -845,6 +845,9 @@
   "streams_no_access_there": {
     "message": "Framegen 尚不能在 {site} 上运行。请在扩展程序详情中将网站访问权限设为“在所有网站上”，然后重试。"
   },
+  "streams_step_page": {
+    "message": "正在打开 {name} 的页面"
+  },
   "streams_retry": {
     "message": "重试"
   },

@@ -845,6 +845,9 @@
   "streams_no_access_there": {
     "message": "Framegenはまだ{site}で動作できません。拡張機能の詳細で、サイトへのアクセスを「すべてのサイト」にしてから再試行してください。"
   },
+  "streams_step_page": {
+    "message": "{name}のページを開いています"
+  },
   "streams_retry": {
     "message": "再試行"
   },

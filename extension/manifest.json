@@ -38,7 +38,7 @@
     },
     {
       "matches": ["https://kick.com/*", "https://www.kick.com/*"],
-      "js": ["src/kick-worker-hook.js"],
+      "js": ["src/kick-worker-hook.js", "src/multi/page-router.js"],
       "run_at": "document_start",
       "world": "MAIN"
     }

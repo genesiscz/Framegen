@@ -845,6 +845,9 @@
   "streams_no_access_there": {
     "message": "Framegen may not run on {site} yet. In the extension’s details, set Site access to “On all sites”, then try again."
   },
+  "streams_step_page": {
+    "message": "Opening the page of {name}"
+  },
   "streams_retry": {
     "message": "Try again"
   },
