@@ -766,5 +766,107 @@
   },
   "starting_kernels": {
     "message": "Framegen：正在准备着色器 {done}/{total}"
+  },
+  "streams_button": {
+    "message": "直播小窗"
+  },
+  "streams_add": {
+    "message": "添加"
+  },
+  "streams_added": {
+    "message": "✓ 已添加"
+  },
+  "streams_placeholder": {
+    "message": "频道名称或链接"
+  },
+  "streams_unknown": {
+    "message": "这不是 Kick 或 Twitch 的频道或往期直播。"
+  },
+  "streams_is_main": {
+    "message": "该直播已是主画面。"
+  },
+  "streams_max": {
+    "message": "最多四个小窗，请先关闭一个。"
+  },
+  "streams_empty": {
+    "message": "将鼠标移到左侧列表中的频道上，或在此粘贴名称或链接。最多四个。"
+  },
+  "streams_missing": {
+    "message": "未找到"
+  },
+  "streams_offline": {
+    "message": "未开播"
+  },
+  "streams_restricted": {
+    "message": "需要账号才能观看"
+  },
+  "streams_failed": {
+    "message": "无法加载该直播"
+  },
+  "streams_twitch_only": {
+    "message": "Twitch 只允许在 twitch.tv 上播放其直播。"
+  },
+  "streams_watch_there": {
+    "message": "在 Twitch 上同时观看"
+  },
+  "streams_retry": {
+    "message": "重试"
+  },
+  "streams_close": {
+    "message": "关闭"
+  },
+  "streams_sound_on": {
+    "message": "打开声音"
+  },
+  "streams_sound_off": {
+    "message": "关闭声音"
+  },
+  "streams_make_main": {
+    "message": "将 {name} 设为主画面"
+  },
+  "streams_back": {
+    "message": "返回 {name}"
+  },
+  "streams_open": {
+    "message": "打开页面"
+  },
+  "streams_fullscreen": {
+    "message": "全屏"
+  },
+  "streams_volume": {
+    "message": "音量"
+  },
+  "streams_seek": {
+    "message": "播放位置"
+  },
+  "streams_chat_write": {
+    "message": "发言"
+  },
+  "streams_chat_read": {
+    "message": "快速聊天"
+  },
+  "streams_chat_none": {
+    "message": "往期直播没有实时聊天。"
+  },
+  "streams_chat_wait": {
+    "message": "正在等待消息"
+  },
+  "streams_new_messages": {
+    "message": "新消息"
+  },
+  "streams_small_quality": {
+    "message": "小窗画质"
+  },
+  "streams_main_quality": {
+    "message": "主画面画质"
+  },
+  "streams_best": {
+    "message": "最佳"
+  },
+  "streams_full_chat": {
+    "message": "切换后打开网站自带聊天"
+  },
+  "streams_numbers": {
+    "message": "数据"
   }
 }

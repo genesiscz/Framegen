@@ -766,5 +766,107 @@
   },
   "starting_kernels": {
     "message": "Framegen: シェーダーを準備中 {done}/{total}"
+  },
+  "streams_button": {
+    "message": "配信の小窓"
+  },
+  "streams_add": {
+    "message": "追加"
+  },
+  "streams_added": {
+    "message": "✓ 追加済み"
+  },
+  "streams_placeholder": {
+    "message": "チャンネル名またはリンク"
+  },
+  "streams_unknown": {
+    "message": "KickまたはTwitchのチャンネルや過去の配信ではありません。"
+  },
+  "streams_is_main": {
+    "message": "この配信はすでにメインです。"
+  },
+  "streams_max": {
+    "message": "小窓は4つまでです。先に1つ閉じてください。"
+  },
+  "streams_empty": {
+    "message": "左の一覧のチャンネルにカーソルを合わせるか、名前やリンクをここに貼り付けてください（4つまで）。"
+  },
+  "streams_missing": {
+    "message": "見つかりません"
+  },
+  "streams_offline": {
+    "message": "オフライン"
+  },
+  "streams_restricted": {
+    "message": "アカウントなしでは視聴できません"
+  },
+  "streams_failed": {
+    "message": "この配信を読み込めませんでした"
+  },
+  "streams_twitch_only": {
+    "message": "Twitchの配信はtwitch.tvでのみ再生できます。"
+  },
+  "streams_watch_there": {
+    "message": "両方をTwitchで見る"
+  },
+  "streams_retry": {
+    "message": "再試行"
+  },
+  "streams_close": {
+    "message": "閉じる"
+  },
+  "streams_sound_on": {
+    "message": "音声をオン"
+  },
+  "streams_sound_off": {
+    "message": "音声をオフ"
+  },
+  "streams_make_main": {
+    "message": "{name}をメインにする"
+  },
+  "streams_back": {
+    "message": "{name}に戻る"
+  },
+  "streams_open": {
+    "message": "ページを開く"
+  },
+  "streams_fullscreen": {
+    "message": "全画面"
+  },
+  "streams_volume": {
+    "message": "音量"
+  },
+  "streams_seek": {
+    "message": "再生位置"
+  },
+  "streams_chat_write": {
+    "message": "書き込む"
+  },
+  "streams_chat_read": {
+    "message": "クイックチャット"
+  },
+  "streams_chat_none": {
+    "message": "過去の配信にはライブチャットがありません。"
+  },
+  "streams_chat_wait": {
+    "message": "メッセージを待っています"
+  },
+  "streams_new_messages": {
+    "message": "新しいメッセージ"
+  },
+  "streams_small_quality": {
+    "message": "小窓の画質"
+  },
+  "streams_main_quality": {
+    "message": "メイン配信の画質"
+  },
+  "streams_best": {
+    "message": "最高"
+  },
+  "streams_full_chat": {
+    "message": "切り替え後にサイトのチャットを開く"
+  },
+  "streams_numbers": {
+    "message": "計測値"
   }
 }

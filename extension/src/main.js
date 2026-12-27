@@ -10,6 +10,7 @@ import { ControlBar, CompareSplit } from './ui/bar.js';
 import { Controls, pointInsideRect } from './ui/controls.js';
 import { svgIcon } from './ui/icons.js';
 import { usesSiteControls, inFeed, keepTwitchControlsAboveOverlay, biggestVideo, autoStartEligible } from './sites.js';
+import { watchStreams } from './multi/index.js';
 import { installBenchBridge, benchToken } from './bench.js';
 import { watchKickDvr } from './kick-dvr.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -53,6 +54,11 @@ export async function boot() {
     autoFailedVideos.delete(video);
   };
 
+  // Other streams in small windows (fork only). While one of them is the main picture, only its video counts, and while it
+  // changes its quality none does.
+  const streams = window.top === window ? watchStreams({ log, onMain: state => mainStream(state) }) : null;
+  const theVideo = () => (streams?.staged() ? streams.video() : biggestVideo());
+
   const activeVideo = () => (player.isRunning() ? player.video : hoverVideo);
 
   const player = new Player({
@@ -60,7 +66,7 @@ export async function boot() {
     hooks: {
       version: VERSION,
       splitX: () => (split ? split.x : 0.5),
-      candidateVideo: () => hoverVideo || biggestVideo(),
+      candidateVideo: () => hoverVideo || theVideo(),
       onStateChange: running => controls?.setActive(running),
       onPreparing: on => controls?.setPreparing(on),
       onStatus: () => { if (controls?.isPanelOpen()) controls.updateStatus(); },
@@ -155,7 +161,7 @@ export async function boot() {
         log('stopped by the viewer');
         return;
       }
-      const video = biggestVideo();
+      const video = theVideo();
       if (!video) { notices.showCritical(t('no_video')); return; }
       clearAutoStartGuards(video);
       try { await player.start(video); }
@@ -173,11 +179,27 @@ export async function boot() {
     } finally { toggling = false; }
   }
 
+  // The picture in the site's player changes to another stream, or back: Framegen follows it if it was on.
+  let followStream = false;
+  async function mainStream(state) {
+    if (state === 'leaving') { followStream ||= player.isRunning(); if (player.isRunning()) { player.stop(); log('stopped: another stream becomes the main one'); } return; }
+    hoverVideo = null;
+    if (!followStream) { scheduleAutoStart(150); return; }
+    const video = theVideo();
+    if (!video || toggling) return;
+    if (player.isRunning()) { if (player.video === video) return; player.stop(); }
+    followStream = false;
+    toggling = true;
+    try { await player.start(video); }
+    catch (e) { player.preparing(false); if (!player.blocked) log('another stream', e); }
+    finally { toggling = false; }
+  }
+
   // ---------- auto-start on video playback ----------
   async function tryAutoStart() {
     if (bench || !settingsReady || !settings.cfg.autoStart) return;
     if (toggling || player.isRunning() || player.isPreparing || player.blocked || document.hidden) return;
-    const video = biggestVideo();
+    const video = theVideo();
     if (!video || !autoStartEligible(video)) return;
     if (isGuarded(suppressedVideos, video) || isGuarded(autoFailedVideos, video)) return;
     if (!controls) injectUI();
@@ -233,7 +255,7 @@ export async function boot() {
     // gaming mice fire at up to 1000 Hz and the rect read below forces layout
     if (now - mouseMoveAt < 33) return;
     mouseMoveAt = now;
-    if (!player.isRunning() && now - hoverScanAt > 300) { hoverScanAt = now; hoverVideo = biggestVideo(); }
+    if (!player.isRunning() && now - hoverScanAt > 300) { hoverScanAt = now; hoverVideo = theVideo(); }
     const v = activeVideo();
     if (!v || !controls) return;
     const r = (player.isRunning() && player.lastRect && now - player.nextUiAt < 250) ? player.lastRect : v.getBoundingClientRect();
@@ -269,7 +291,7 @@ export async function boot() {
     const tick = async () => {
       if (seq !== reattachSeq || player.isRunning() || !inFeed()) return;
       if (performance.now() - t0 > 12000) return;
-      const v = biggestVideo();
+      const v = theVideo();
       if (!v || !v.videoWidth || toggling) { setTimeout(tick, 150); return; }
       toggling = true;
       try { await player.start(v); }
@@ -328,7 +350,7 @@ export async function boot() {
     if (changed.has('debug') && settings.cfg.debug && !settings.cfg.showFps) settings.set({ showFps: true });
     player.applySettings(changed);
     if (changed.has('autoStart') && settings.cfg.autoStart) {
-      const v = biggestVideo();
+      const v = theVideo();
       if (v) clearAutoStartGuards(v);
       scheduleAutoStart(100);
     }
@@ -340,7 +362,7 @@ export async function boot() {
   try {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.type === 'fcStatus') {
-        const v = player.video || biggestVideo();
+        const v = player.video || theVideo();
         const respond = async () => {
           // the fork's popup (not upstream's): the player's full status, the version and when this tab loaded its code
           const hasAdapter = await player.probeAdapter();
@@ -360,7 +382,7 @@ export async function boot() {
         return true;
       }
       if (msg?.type === 'fcToggle') {
-        const v = player.video || biggestVideo();
+        const v = player.video || theVideo();
         if (!player.isRunning() && !v) return undefined;
         toggle().then(() => { try { sendResponse({ running: player.isRunning() }); } catch { /* popup closed */ } });
         return true;

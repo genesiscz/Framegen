@@ -766,5 +766,107 @@
   },
   "starting_kernels": {
     "message": "Framegen: подготовка шейдеров {done}/{total}"
+  },
+  "streams_button": {
+    "message": "Маленькие окна со стримами"
+  },
+  "streams_add": {
+    "message": "Добавить"
+  },
+  "streams_added": {
+    "message": "✓ Добавлено"
+  },
+  "streams_placeholder": {
+    "message": "Имя канала или ссылка"
+  },
+  "streams_unknown": {
+    "message": "Это не канал и не запись Kick или Twitch."
+  },
+  "streams_is_main": {
+    "message": "Этот стрим уже главный."
+  },
+  "streams_max": {
+    "message": "Не больше четырёх окон. Сначала закройте одно."
+  },
+  "streams_empty": {
+    "message": "Наведите на канал в списке слева или вставьте сюда имя или ссылку. До четырёх."
+  },
+  "streams_missing": {
+    "message": "Не найдено"
+  },
+  "streams_offline": {
+    "message": "Не в эфире"
+  },
+  "streams_restricted": {
+    "message": "Недоступно без аккаунта"
+  },
+  "streams_failed": {
+    "message": "Не удалось загрузить стрим"
+  },
+  "streams_twitch_only": {
+    "message": "Twitch разрешает смотреть свои стримы только на twitch.tv."
+  },
+  "streams_watch_there": {
+    "message": "Смотреть оба на Twitch"
+  },
+  "streams_retry": {
+    "message": "Повторить"
+  },
+  "streams_close": {
+    "message": "Закрыть"
+  },
+  "streams_sound_on": {
+    "message": "Включить звук"
+  },
+  "streams_sound_off": {
+    "message": "Выключить звук"
+  },
+  "streams_make_main": {
+    "message": "Сделать {name} главным"
+  },
+  "streams_back": {
+    "message": "Назад к {name}"
+  },
+  "streams_open": {
+    "message": "Открыть страницу"
+  },
+  "streams_fullscreen": {
+    "message": "На весь экран"
+  },
+  "streams_volume": {
+    "message": "Громкость"
+  },
+  "streams_seek": {
+    "message": "Позиция"
+  },
+  "streams_chat_write": {
+    "message": "Написать"
+  },
+  "streams_chat_read": {
+    "message": "Быстрый чат"
+  },
+  "streams_chat_none": {
+    "message": "У записей нет живого чата."
+  },
+  "streams_chat_wait": {
+    "message": "Ожидание сообщений"
+  },
+  "streams_new_messages": {
+    "message": "Новые сообщения"
+  },
+  "streams_small_quality": {
+    "message": "Качество в маленьких окнах"
+  },
+  "streams_main_quality": {
+    "message": "Качество главного стрима"
+  },
+  "streams_best": {
+    "message": "Лучшее"
+  },
+  "streams_full_chat": {
+    "message": "Открывать чат сайта после переключения"
+  },
+  "streams_numbers": {
+    "message": "Показатели"
   }
 }
