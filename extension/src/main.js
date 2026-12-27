@@ -335,15 +335,17 @@ export async function boot() {
   });
 
   // ---------- the toolbar popup ----------
-  // With all_frames every frame gets the message; the running frame answers at once, a frame with a video after
-  // 120 ms, video-less frames after 250 ms: the first response wins, so the most relevant frame speaks for the tab.
+  // With all_frames every frame gets the message; the running frame answers at once, the page itself with a video after
+  // 30 ms, another frame with a video after 120 ms, video-less frames after 250 ms: the first response wins, so the most
+  // relevant frame speaks for the tab. The GPU's name can take seconds to come on a busy computer: the answer does not
+  // wait for it, and the popup asks again every second.
   try {
     chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg?.type === 'fcStatus') {
         const v = player.video || biggestVideo();
         const respond = async () => {
           // the fork's popup (not upstream's): the player's full status, the version and when this tab loaded its code
-          const hasAdapter = await player.probeAdapter();
+          const hasAdapter = await Promise.race([player.probeAdapter(), new Promise(done => setTimeout(() => done(null), 50))]);
           const r = player.report();
           let lines = null;
           try { lines = player.statusLines(); } catch (e) { log('status lines', e); }
@@ -356,7 +358,7 @@ export async function boot() {
           } catch { /* popup closed */ }
         };
         if (player.isRunning()) respond();
-        else setTimeout(respond, v ? 120 : 250);
+        else setTimeout(respond, !v ? 250 : window.top === window ? 30 : 120);
         return true;
       }
       if (msg?.type === 'fcToggle') {

@@ -172,7 +172,7 @@ $('toggle').onclick = async () => {
   $('toggle').disabled = true;
   try { await chrome.tabs.sendMessage(tabId, { type: 'fcToggle' }); } catch { /* the tab went away */ }
   $('toggle').disabled = false;
-  render(await askStatus());
+  await refresh();
 };
 $('fullSettings').onclick = async () => {
   try {
@@ -181,17 +181,40 @@ $('fullSettings').onclick = async () => {
   } catch { /* leave the popup open if the browser rejects the request */ }
 };
 
+// Every question to the browser or the tab can take seconds on a busy computer (measured on 2026-12-27 at a load of 192:
+// 0.2 to 3 s each, a few ms normally), so nothing waits for another one that it does not need. At once the popup shows
+// what does not depend on the tab, from the last time; localStorage answers without a question.
+const LAST_KEY = 'fcPopupLast';
+let latest = null;
+let answered = false;
+function showLast() {
+  $('ver').textContent = 'v' + chrome.runtime.getManifest().version;
+  $('state').textContent = 'Checking';
+  let last = null;
+  try { last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null'); } catch { /* none */ }
+  if (!last) return;
+  renderCfg(last.cfg);
+  $('sys').textContent = 'GPU: ' + (last.gpu || '-');
+}
+async function refresh() {
+  latest = await askStatus();
+  answered = true;
+  render(latest);
+  if (latest) { try { localStorage.setItem(LAST_KEY, JSON.stringify({ cfg: latest.cfg, gpu: latest.gpu })); } catch { /* full */ } }
+  return latest;
+}
+
 (async () => {
+  showLast();
+  renderError();
+  readBuild().then(() => { if (answered) renderBuild(latest); }).catch(() => {});
   // ?tab=<id> opens the popup for another tab (in a tab of its own, for testing)
   const forced = Number(new URLSearchParams(location.search).get('tab'));
   const [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;
   tabUrl = tab?.url || '';
-  renderError();
-  $('ver').textContent = 'v' + chrome.runtime.getManifest().version;
-  await readBuild().catch(() => {});
-  const first = await askStatus();
-  render(first);
+  const first = await refresh();
   if (first && first.integrated) showTab(true);
-  setInterval(async () => render(await askStatus()), 1000);
+  const again = async () => { await refresh(); setTimeout(again, 1000); };      // never a second question while one waits
+  setTimeout(again, 1000);
 })();
