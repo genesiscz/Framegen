@@ -4,8 +4,9 @@
 //
 // A channel of the page's own site then opens its real page underneath, through the site's own router: when the site's player
 // plays it in a good quality, the window's picture fades out, and everything is the site's own: rewinding, controls, chat.
-// The channel that was left takes the window's place. The same happens on back and forward, so the streams stay the same
-// ones whichever way the viewer goes. A stream without such a page here (another site's, a past one) stays on the stage
+// The channel that was left takes the window's place. The streams of the windows and of the pages opened from them belong
+// together (`group`): whichever way the viewer goes, back, forward or by the site's own links, each of them is either the
+// page or a window, until its window is closed. A stream without such a page here (another site's, a past one) stays on the stage
 // over the site's player, which pauses and is a window meanwhile.
 //
 // What it costs is kept down: nothing is loaded before the first stream; small windows take a small quality and keep a few
@@ -52,6 +53,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   const homeSource = () => parseSource(location.href, siteName);
   const box = () => { for (const s of site.player) { const n = document.querySelector(s); if (n && n.offsetWidth > 200) return n; } return null; };
   const siteVideo = () => [...(box()?.querySelectorAll('video') || [])].filter(v => v.readyState > 0 && !v.loop).sort((a, b) => b.offsetWidth - a.offsetWidth)[0] || null;
+  const group = new Set();                                 // the keys that stay with the viewer
   const isMain = e => e.key === mainKey || arriving?.entry === e;
   const smallOnes = () => [...entries.values()].filter(e => !isMain(e));
 
@@ -74,7 +76,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     onPromote: key => { panel.toggle(false); promote(key); }, onRemove: key => remove(key), onSettings: saveSettings, numbers: describeNumbers });
 
   // ---- what is remembered ----
-  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify({ home: homeKey, keys: [...entries.values()].filter(e => !e.home && e !== arriving?.entry).map(e => e.key) })); } catch { /* no storage */ } };
+  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify({ home: homeKey, group: [...group], keys: [...entries.values()].filter(e => !e.home && e !== arriving?.entry).map(e => e.key) })); } catch { /* no storage */ } };
   const savePlaces = () => {
     places = smallOnes().map(e => ({ x: e.win.place.x / innerWidth, y: e.win.place.y / innerHeight, w: e.win.place.w / innerWidth }));
     persist();
@@ -101,6 +103,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (entries.has(key)) return true;
     if (smallOnes().filter(e => !e.home).length >= MAX_SMALL) { panel.say(t('streams_max')); if (panel.node.hidden) panel.toggle(true), panel.say(t('streams_max')); return false; }
     const e = makeEntry(source, place || newPlace());
+    group.add(key);
     journal.say('add', 'adding ' + key, { key });
     if (hasPage(source)) document.dispatchEvent(new CustomEvent('framegen-prepare-channel', { detail: '/' + source.id }));
     load(e);
@@ -256,6 +259,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (arriving?.entry === e) return;
     if (key === mainKey) { goHome(); if (entries.get(key) !== e || key === mainKey) return; }
     dispose(e);
+    group.delete(key);
+    if (!entries.size) group.clear();
     journal.say('remove', 'closed ' + key, { key });
     tabState();
     changed();
@@ -398,6 +403,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   }
   function switchPage(e) {
     const t0 = performance.now();
+    if (homeKey) group.add(homeKey);
     arrive(e, homeSource());
     openChannel(e.source.id);
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -406,6 +412,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     }));
   }
   /** The window `e` covers the site's player until that one plays the same channel. `left` is the stream the page showed. */
+  let played = null;                                       // the channel the site's player has: it keeps it on pages without one
   function arrive(e, left) {
     stage.settle();
     onMain('leaving');
@@ -415,12 +422,17 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (before) { mainKey = null; toWindow(before, place); hideStage(); } else if (left && keyOf(left) !== e.key) windowForHome(left, place, false);
     leaving = null;
     const v = siteVideo(), a = { entry: e, since: performance.now(), fresh: null, playsAt: null, rect: r };
+    // a page without a player (a list, a channel that is offline): the picture stays at its window until the new page has one
+    a.rect ??= { left: place.x, top: place.y, width: place.w, height: place.w * 9 / 16 };
     arriving = a;
     // the site often keeps its <video> and gives it the new stream: `fresh` is when it lets go of the old one
-    if (v) { watchVideo(a, v); v.pause(); }
+    if (v) {
+      watchVideo(a, v);
+      if (played === e.key) { a.fresh = a.since; if (v.paused) v.play().catch(() => {}); } else { v.pause(); a.paused = true; }
+    }
     e.win.node.remove();
     stage.describe({ ...e, homeName: null });
-    stage.float(layer, r);
+    stage.float(layer, a.rect);
     if (e.stream) { move(stage.screen, e.stream.video); stage.video = e.stream.video; if (e.stream.video.paused) e.stream.play(); }
     e.sound = false;
     applySound(e);
@@ -480,7 +492,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (now - a.since > ARRIVE_MAX_MS && !(v && !v.paused)) {
       // the site's player does not start: the picture stays, as for a stream without a page
       // on its page: the site may be asking the viewer something (an age, a sign-in), which must be seen
-      if (homeKey === e.key) { handOver(a, v); return; }
+      if (homeKey === e.key) { if (box()) handOver(a, v); return; }       // no player at all: this picture is better than none
       { journal.say('page-slow', e.key + ': the page did not open, loading it', { key: e.key }); arriving = null; tabState(); location.assign(pageUrl(e.source)); return; }
     }
     if (!v) return;
@@ -497,6 +509,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     arriving = null;
     if (e.stream) e.stream.video.muted = true;
     if (v) soundBack(v);
+    if (v && a.paused && a.fresh === null) v.play().catch(() => {});
+    played = e.key;
     chatPanel.hide();
     stage.busy('');
     journal.time('to the site\'s player', performance.now() - a.since);
@@ -530,11 +544,13 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (same && hasPage(same.source)) {                    // back, forward, or a click in the site's list: the same exchange
       for (const e of entries.values()) if (e !== same) e.home = false;
       journal.note('page', { from: previous, to: next, exchange: true });
-      arrive(same, fromKey(previous));
+      arrive(same, group.has(previous) ? fromKey(previous) : null);
       tabState();
       return;
     }
     if (arriving) cancelArrival();
+    if (next) played = next;
+    if (group.has(previous) && !entries.has(previous) && smallOnes().length < MAX_SMALL) windowForHome(fromKey(previous), newPlace(), false);
     if (mainKey) {
       const e = entries.get(mainKey);
       onMain('leaving');
@@ -624,10 +640,12 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     let keys = [];                                          // before tick(), which writes the list of this page
     try {
       const kept = JSON.parse(sessionStorage.getItem(TAB_KEY) || 'null');
-      keys = kept?.keys || [];
+      keys = Array.isArray(kept) ? kept : kept?.keys || [];    // a plain list until 2026-12-27
       // a page load to a stream that was in a window (back out of another site, a slow router): the exchange as above
       const now = homeSource(), nowKey = now && keyOf(now);
-      if (kept?.home && kept.home !== nowKey && keys.includes(nowKey)) keys = keys.map(k => (k === nowKey ? kept.home : k));
+      for (const k of [...keys, ...(kept?.group || [])]) group.add(k);
+      if (kept?.home && kept.home !== nowKey && group.has(kept.home) && !keys.includes(kept.home)) keys = keys.includes(nowKey) ? keys.map(k => (k === nowKey ? kept.home : k)) : [...keys, kept.home];
+      keys = keys.filter(k => k !== nowKey);
     } catch { /* none */ }
     tick();
     const handoff = stored?.[HANDOFF_KEY];
