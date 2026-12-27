@@ -47,7 +47,9 @@ export function watchKickBridge({ log = () => {}, showStatus = () => true, stora
   let lags = [], segmentS = 4;
   const onReport = ({ data }) => {
     const { type, at, ...rest } = data || {};
+    if ((data || {}).to) return;
     note('worker:' + type, rest);
+    if (type === 'live-address-gone') findAddress();
     if (type === 'playlist') {
       if (rest.bridge && !list?.bridge) log('kick: the recording goes on with the live segments;', `Kick's own ends ${sec(at - rest.serverEnd)} s behind live, this one ${sec(at - rest.liveEnd)} s`);
       if (!rest.bridge && list?.bridge !== false) log('kick: no live segments for this recording, only its end is kept open');
@@ -56,6 +58,17 @@ export function watchKickBridge({ log = () => {}, showStatus = () => true, stora
       if (rest.end && rest.how !== 'listed') { lags.push((at - rest.end) / 1000); lags = lags.slice(-LAG_SAMPLES); segmentS = rest.d || segmentS; }
     } else if (type !== 'live-master') log('kick: worker', type, JSON.stringify(rest));
   };
+  // The address of the live playlists carries a key that runs out. The page may ask Kick for the channel's new one.
+  async function findAddress() {
+    const slug = location.pathname.match(/^\/([\w-]+)\/?$/)?.[1];
+    if (!slug) return;
+    try {
+      const r = await fetch('https://kick.com/api/v2/channels/' + slug, { credentials: 'omit' });
+      const url = r.ok ? (await r.json()).playback_url : null;
+      if (!url) throw new Error('status ' + r.status);
+      channel?.postMessage({ to: 'worker', type: 'live-address', url });
+    } catch (e) { say('no-live-address', 'no new address for the live segments: ' + e.message); }
+  }
   const connect = () => {
     const name = document.documentElement?.dataset?.framegenKickWorker;
     if (!name || name === channelName) return;
@@ -132,14 +145,15 @@ export function watchKickBridge({ log = () => {}, showStatus = () => true, stora
     status.textContent = [
       stall ? t('kick_bridge_wait') : t('kick_bridge_status', { behind: p.behind.toFixed(0) }),
       t('kick_bridge_kick', { kick: p.kickBehind.toFixed(0) }),
-      ...(wanted > 1 && v.playbackRate < wanted ? [t('kick_bridge_speed', { rate: v.playbackRate, wanted })] : []),
+      ...(wanted > 1 && v.playbackRate < wanted - 0.001 ? [t('kick_bridge_speed', { rate: +v.playbackRate.toFixed(2), wanted })] : []),
     ].join('\n');
   }
 
   // the list runs ahead of live: a seek past the newest picture would wait until live gets there
   document.addEventListener('seeking', e => {
     const v = e.target;
-    if (!isMain(v) || v !== video || !active() || !Number.isFinite(v.duration)) return;
+    // also from far back, where the list still names what was announced when playback was near live
+    if (!isMain(v) || v !== video || !(list?.bridge && list.live) || !Number.isFinite(v.duration)) return;
     const p = place(v);
     if (p.slack >= 0) return;
     const to = v.currentTime + p.slack - SLACK_MIN_S;
@@ -149,7 +163,8 @@ export function watchKickBridge({ log = () => {}, showStatus = () => true, stora
   document.addEventListener('timeupdate', e => { if (isMain(e.target)) { connect(); tick(e.target); } }, true);
   document.addEventListener('ratechange', e => {
     const v = e.target;
-    if (!isMain(v) || v !== video || v.playbackRate === ours) return;
+    // the element rounds: 1.05 reads back as 1.0499999523162842, which is no choice of the viewer's
+    if (!isMain(v) || v !== video || (ours !== null && Math.abs(v.playbackRate - ours) < 0.001)) return;
     wanted = v.playbackRate;
     ours = null;
     settled = false;

@@ -15,10 +15,13 @@ test('the speed comes down to 1x step by step near live, and a speed of 1x or le
 
 const NOW = 1_800_000_000_000;
 function fixture(t) {
-  const handlers = new Map(), added = [], lines = [];
+  const handlers = new Map(), added = [], lines = [], posted = [];
   let now = 0, channel = null;
   class Video {
-    duration = 7000; currentTime = 6900; playbackRate = 1.5; offsetWidth = 1280; videoHeight = 720; seeking = false; loop = false;
+    #rate = 1.5;
+    get playbackRate() { return this.#rate; }
+    set playbackRate(rate) { this.#rate = Math.fround(rate); }       // as the browser keeps it
+    duration = 7000; currentTime = 6900; offsetWidth = 1280; videoHeight = 720; seeking = false; loop = false;
     buffered = { length: 0 };
     getBoundingClientRect() { return { left: 0, top: 0 }; }
   }
@@ -35,10 +38,10 @@ function fixture(t) {
   t.mock.method(globalThis, 'setTimeout', () => {});
   const store = new Map();
   const bridge = watchKickBridge({ log: (...a) => lines.push(a.join(' ')), storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
-    openChannel: name => (channel = { name, close() {} }) });
+    openChannel: name => (channel = { name, close() {}, postMessage: m => posted.push(m) }) });
   const video = new Video();
   const dispatch = type => { for (const fn of handlers.get(type) || []) fn({ target: video, type }); };
-  const f = { video, dispatch, lines, added, bridge, advance: ms => { now += ms; },
+  const f = { video, dispatch, lines, added, bridge, posted, report: data => channel.onmessage({ data: { at: NOW + now, ...data } }), advance: ms => { now += ms; },
     /** the list the player got: it ends 24 s after the newest live segment, which ended 2 s ago */
     playlist: (extra = {}) => channel.onmessage({ data: { type: 'playlist', at: NOW + now, bridge: true, near: true, live: 6, ahead: 6, length: 7000, end: NOW + now + 22_000, liveEnd: NOW + now - 2000, serverEnd: NOW + now - 30_000, ...extra } }),
     segment: lagMs => channel.onmessage({ data: { type: 'segment', at: NOW + now, how: 'next', end: NOW + now - lagMs, d: 4, n: 1, height: 720, ms: 4000 } }),
@@ -84,6 +87,15 @@ test('a speed the viewer sets later counts from then on', t => {
   assert.equal(f.video.playbackRate, 1);
 });
 
+test('the steps down to 1x are not taken for a speed the viewer chose', t => {
+  const f = fixture(t);
+  f.behind(60);
+  for (const s of [14, 12, 10, 9, 8, 7]) { f.behind(s); f.dispatch('ratechange'); }
+  assert.equal(f.video.playbackRate, 1);
+  f.behind(40);
+  assert.equal(f.video.playbackRate, 1.5);
+});
+
 test('without live segments the speed is left alone', t => {
   for (const extra of [{ bridge: false }, { near: false }, { live: 0 }]) {
     const f = fixture(t);
@@ -115,6 +127,17 @@ test('a seek past the newest picture lands just before it', t => {
   const at = f.video.currentTime;
   f.dispatch('seeking');
   assert.equal(f.video.currentTime, at);
+});
+
+test('a live address that ran out is replaced by the channel\'s new one', async t => {
+  const f = fixture(t);
+  const saved = { fetch: globalThis.fetch, location: globalThis.location };
+  t.after(() => Object.assign(globalThis, saved));
+  Object.defineProperty(globalThis, 'location', { value: { pathname: '/some-one' }, configurable: true, writable: true });
+  globalThis.fetch = async url => { assert.equal(url, 'https://kick.com/api/v2/channels/some-one'); return new Response(JSON.stringify({ playback_url: 'https://new.example/x.m3u8' })); };
+  f.report({ type: 'live-address-gone', height: 720, status: 403 });
+  for (let i = 0; i < 5; i++) await new Promise(done => setImmediate(done));
+  assert.deepEqual(f.posted, [{ to: 'worker', type: 'live-address', url: 'https://new.example/x.m3u8' }]);
 });
 
 test('a stall is logged with everything that explains it', t => {

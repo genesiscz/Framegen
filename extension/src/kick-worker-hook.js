@@ -42,10 +42,17 @@
     const FILLER_MAX = 3000;
     const WAIT_MS = 20000;            // how long a request for one of them is held
     const KEEP_MS = 15 * 60000;       // live segments kept for a rendition
+    // Kick deletes a live segment about 5 minutes after it was made (200 up to 4.5 minutes, 403 from 5, measured on
+    // 2026-12-27): from this age on the same seconds are cut from the recording instead
+    const GONE_MS = 4 * 60000;
+    const MASTER_MS = 15000;          // how often new live addresses are asked for at most
     const nativeFetch = scope.fetch;
 
     let channel = null;
-    try { channel = new scope.BroadcastChannel(channelName); } catch (e) { /* no reports */ }
+    try {
+      channel = new scope.BroadcastChannel(channelName);
+      channel.onmessage = e => { if (e.data && e.data.to === 'worker' && e.data.type === 'live-address') newAddresses(e.data.url); };
+    } catch (e) { /* no reports */ }
     const report = (type, data) => { try { channel && channel.postMessage({ type, at: Date.now(), ...data }); } catch (e) { /* closed */ } };
 
     let liveId = null;                // the channel the live renditions belong to
@@ -56,6 +63,7 @@
     let playlistAt = -Infinity;       // when the player last asked for any playlist
     let recordingAt = -Infinity;      // when it last asked for a recording's
     let activeHeight = null;
+    let masterAskedAt = -Infinity;
 
     const bare = url => url.split('?')[0];
     const heightOf = name => Number((name.match(/^\d+/) || [])[0]);   // '720p60'
@@ -114,6 +122,8 @@
       r.busy = (async () => {
         try {
           const res = await nativeFetch.call(scope, r.url);
+          // the address ran out though the stream goes on: kick-bridge.js asks Kick for the channel's new one
+          if ([401, 403, 404, 410].includes(res.status) && Date.now() - masterAskedAt > MASTER_MS) { masterAskedAt = Date.now(); report('live-address-gone', { height, status: res.status }); }
           if (!res.ok) throw new Error('status ' + res.status);
           addUnits(height, await res.text(), r.url);
           r.fails = 0;
@@ -123,6 +133,57 @@
         } finally { r.busy = null; }
       })();
       return r.busy;
+    }
+
+    /** The live playlists have new addresses; what is known of each rendition stays. */
+    async function newAddresses(url) {
+      try {
+        const res = await nativeFetch.call(scope, url);
+        if (!res.ok) throw new Error('status ' + res.status);
+        const { variants, id } = parseMaster(await res.text(), res.url || url);
+        if (liveId && id && id !== liveId) return;                // the page moved on to another channel meanwhile
+        for (const v of variants) {
+          const r = live.get(v.height);
+          if (r) Object.assign(r, { url: v.url, fails: 0, polledAt: -Infinity });
+          liveByUrl.set(bare(v.url), v.height);
+        }
+        report('live-address-new', { heights: variants.map(v => v.height) });
+      } catch (e) { report('live-address-failed', { why: String(e && e.message || e) }); }
+    }
+
+    /** The seconds from `offsetMs` on, `ms` long, of a recording part (an MPEG transport stream). The recording and the
+     * live segments hold the same packets with the same timestamps (compared by the packet on three channels), and a
+     * live segment starts at a key frame, so whole packets by their time are exactly that segment. Null when the part
+     * is not what is expected. */
+    function cut(bytes, offsetMs, ms) {
+      const SIZE = 188, WRAP = 2 ** 33, keep = new Map(), out = [];
+      if (bytes[0] !== 0x47 || bytes.length % SIZE) return null;
+      let first = null, pmt = -1, pat = null, map = null;
+      for (let at = 0; at < bytes.length; at += SIZE) {
+        if (bytes[at] !== 0x47) return null;
+        const starts = !!(bytes[at + 1] & 0x40), pid = ((bytes[at + 1] & 0x1f) << 8) | bytes[at + 2], control = (bytes[at + 3] >> 4) & 3;
+        const packet = bytes.subarray(at, at + SIZE);
+        let p = 4 + (control & 2 ? 1 + packet[4] : 0);
+        if (pid === 0) { if (!pat && starts) { pat = packet; p += 1 + packet[p]; pmt = ((packet[p + 10] & 0x1f) << 8) | packet[p + 11]; } continue; }
+        if (pid === pmt) { if (!map && starts) map = packet; continue; }
+        if (starts && control & 1 && p < SIZE - 14 && packet[p] === 0 && packet[p + 1] === 0 && packet[p + 2] === 1) {
+          const video = (packet[p + 3] & 0xf0) === 0xe0;
+          if (packet[p + 7] & 0x80) {
+            const q = p + 9, pts = ((packet[q] >> 1) & 7) * 2 ** 30 + (((packet[q + 1] << 8) | packet[q + 2]) >> 1) * 2 ** 15 + (((packet[q + 3] << 8) | packet[q + 4]) >> 1);
+            if (first === null && video) first = pts;
+            if (first === null) { keep.set(pid, offsetMs < 8); } else {
+              let t = pts - first;
+              if (t < -WRAP / 2) t += WRAP; else if (t > WRAP / 2) t -= WRAP;
+              keep.set(pid, t / 90 >= offsetMs - 8 && t / 90 < offsetMs + ms - 8);
+            }
+          }
+        }
+        if (keep.get(pid)) out.push(packet);
+      }
+      if (!pat || !map || first === null || !out.length) return null;
+      const whole = new Uint8Array((out.length + 2) * SIZE);
+      [pat, map, ...out].forEach((packet, i) => whole.set(packet, i * SIZE));
+      return whole;
     }
 
     function tick() {
@@ -233,14 +294,23 @@
       return new Response(body, { status: 200, headers });
     }
 
+    // three segments in a row come from one part: it is loaded once
+    let lastPart = null;
+    async function wholePart(url, init) {
+      if (lastPart && lastPart.url === url) return lastPart.response.clone();
+      const response = await nativeFetch.call(scope, url, init);
+      if (response.ok) lastPart = { url, response: response.clone() };
+      return response;
+    }
+
     /** A live segment under its name in the recording: number `n` of the tail. One that is not there yet is waited for.
-     * One that this rendition's live playlist never listed, or that the live servers dropped since, comes from the
+     * One that this rendition's live playlist never listed, or that the live servers dropped since, is cut from the
      * server's own part of that time. */
     async function fetchUnit(url, init) {
       const [, key, name, n] = url.match(BRIDGE);
       const height = heightOf(name), rec = recordings.get(key), r = live.get(height), signal = init && init.signal;
       const item = () => rec && rec.tail[Number(n)];
-      if (item()) rec.wantedAt = item().p;
+      if (item()) { rec.wantedAt = item().p; rec.near = Date.now() - rec.wantedAt < NEAR_MS; }   // a seek from far back to the end
       const asked = Date.now();
       let why = 'not listed', how = 'listed';
       while (item() && !item().known && r && Date.now() - asked < WAIT_MS) {
@@ -262,7 +332,9 @@
         settle(rec);
       }
       const x = item();
-      if (x && x.known && r) {
+      const old = x && x.known && Date.now() - endOf(x) > GONE_MS && partAt(rec, x.p);
+      if (old) why = 'older than ' + GONE_MS / 60000 + ' min';
+      if (x && x.known && r && !old) {
         const at = Math.round(x.p);
         if (!r.units.has(at)) await poll(height);
         const unit = r.units.get(at);
@@ -277,8 +349,13 @@
         }
       }
       const part = x && x.known && partAt(rec, x.p);
-      report('segment-fallback', { n: Number(n), height, why: x && !x.known ? 'live did not bring it' : why, part: part ? part.name : null, ms: Date.now() - asked });
-      return nativeFetch.call(scope, part ? url.replace(/[^/]*$/, part.name) : url, init);
+      const say = how => report('segment-fallback', { n: Number(n), height, how, why: x && !x.known ? 'live did not bring it' : why, part: part ? part.name : null, ms: Date.now() - asked });
+      if (!part) { say('none'); return nativeFetch.call(scope, url, init); }
+      const response = await wholePart(url.replace(/[^/]*$/, part.name), init);
+      if (!response.ok) { say('part failed'); return response; }
+      const bytes = new Uint8Array(await response.clone().arrayBuffer()), piece = cut(bytes, x.p - part.p, x.d * 1000);
+      say(piece ? 'cut' : 'whole part');
+      return piece ? whole(piece, response) : response;
     }
 
     function watchPlaylist(url, text) {
@@ -335,7 +412,7 @@
       return response;
     };
     scope.setInterval(tick, 1000);
-    return { parse, parseMaster, extend, openRecording, watchPlaylist, tick, poll, live, recordings };
+    return { cut, newAddresses, parse, parseMaster, extend, openRecording, watchPlaylist, tick, poll, live, recordings };
   }
 
   function install(win) {

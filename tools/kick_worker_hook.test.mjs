@@ -8,7 +8,7 @@ const source = readFileSync(new URL('../extension/src/kick-worker-hook.js', impo
 // the script is not a module (it runs in the page): its parts come out through the test object it looks for
 const load = (globals = {}) => {
   const api = {};
-  const sandbox = { __framegenKickHookTest: api, Response, Headers, URL, Blob, console: { log() {}, warn() {} }, ...globals };
+  const sandbox = { __framegenKickHookTest: api, Response, Headers, URL, Blob, Date, console: { log() {}, warn() {} }, ...globals };
   sandbox.self = sandbox;
   vm.runInNewContext(source, sandbox);
   return { api, sandbox };
@@ -27,6 +27,7 @@ const kick = ({ parts = 100, live = 312, type = 'EVENT', end = true, ageMs = 100
   const start = Date.now() - ageMs - live * D;
   const body = url => {
     if (url === LIVE + '/api/video/v1/x.channel.oTGy.m3u8') return ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=3,RESOLUTION=1280x720', LIVE + '/v1/playlist/live720.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=640x360', LIVE + '/v1/playlist/live360.m3u8'].join('\n');
+    if (state.otherMaster && /OTHER/.test(url)) return ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=3,RESOLUTION=1280x720', LIVE + '/v1/playlist/other.m3u8'].join('\n');
     const variant = url.match(/live(\d+)\.m3u8/);
     if (variant) {
       const lines = ['#EXTM3U', '#EXT-X-TARGETDURATION:6'];
@@ -44,7 +45,7 @@ const kick = ({ parts = 100, live = 312, type = 'EVENT', end = true, ageMs = 100
   const fetch = async input => {
     const url = typeof input === 'string' ? input : input.url;
     state.asked.push(url);
-    const r = new Response(body(url), { status: state.gone.has(url) || url.includes('missing') ? 403 : 200, headers: { 'content-length': '1', 'content-type': 'application/vnd.apple.mpegurl' } });
+    const r = new Response(state.media?.(url) ?? body(url), { status: state.gone.has(url) || url.includes('missing') ? 403 : 200, headers: { 'content-length': '1', 'content-type': 'application/vnd.apple.mpegurl' } });
     Object.defineProperty(r, 'url', { value: url });
     state.last = r;
     return r;
@@ -162,8 +163,72 @@ test('a live segment the live servers dropped comes from the recording', async (
   k.state.parts = 104;
   await k.list();
   k.state.gone.add('https://seg.live-video.net/720/307');
-  assert.equal(await k.segment('framegen-live-1.ts'), `media ${REC}/media/hls/720p60/102.ts`);
+  assert.equal(await k.segment('framegen-live-1.ts'), `media ${REC}/media/hls/720p60/102.ts`);   // not a transport stream here: whole
   assert.equal(k.reports.at(-1).type, 'segment-fallback');
+});
+
+// ---- cutting a segment out of a recording part ----
+/** A transport stream with a picture every 40 ms and a sound packet every 20 ms, from `from` ms on, key data first. */
+const stream = (from, ms, { base = 90_000 * 3000 } = {}) => {
+  const packets = [], count = {};
+  const packet = (pid, starts, payload) => { const b = new Uint8Array(188).fill(0xff); b.set([0x47, (starts ? 0x40 : 0) | (pid >> 8), pid & 255, 0x10 | ((count[pid] = (count[pid] ?? -1) + 1) & 15)]); b.set(payload, 4); packets.push(b); };
+  const pes = (pid, id, at) => { const t = (base + Math.round(at * 90)) % 2 ** 33, hi = Math.floor(t / 2 ** 30), mid = Math.floor(t / 2 ** 15) & 0x7fff, lo = t & 0x7fff;
+    packet(pid, true, [0, 0, 1, id, 0, 0, 0x80, 0x80, 5, 0x21 | (hi << 1), mid >> 7, ((mid << 1) & 255) | 1, lo >> 7, ((lo << 1) & 255) | 1, at & 255, (at >> 8) & 255]); packet(pid, false, [at & 255, (at >> 8) & 255, pid & 255]); };
+  packet(0, true, [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe0 | 0x0f, 0xff]);
+  packet(0x0fff, true, [0, 2, 0xb0, 18]);
+  for (let at = from; at < from + ms; at += 20) { if (at % 40 === 0) pes(257, 0xe0, at); pes(256, 0xc0, at + 5); }
+  return Buffer.concat(packets);
+};
+
+test('a segment cut out of a part has exactly the packets of its own time', () => {
+  const { worker } = kick();
+  const part = stream(0, 12_000);
+  for (const [offset, ms] of [[0, 4000], [4000, 4000], [8000, 4000]]) {
+    const same = b => Buffer.from(b).toString('hex').match(/.{376}/g).filter(x => /^47[0-9a-f]10[01]/.test(x) || /^4741/.test(x) || /^4701/.test(x)).map(x => x.slice(8));   // without the counters
+    assert.deepEqual(same(worker.cut(new Uint8Array(part), offset, ms)), same(stream(offset, ms)));
+  }
+  const wrapped = stream(0, 12_000, { base: 2 ** 33 - 90 * 5000 });               // the clock of the stream starts again inside the part
+  assert.equal(worker.cut(new Uint8Array(wrapped), 4000, 4000).length, worker.cut(new Uint8Array(part), 4000, 4000).length);
+  assert.equal(worker.cut(new Uint8Array(1880), 0, 4000), null);
+  assert.equal(worker.cut(new Uint8Array(part.subarray(0, 1000)), 0, 4000), null);
+});
+
+test('a live segment that Kick deleted is cut from the recording, and an old one is not even asked for', async () => {
+  const k = kick({ parts: 102 });
+  k.state.media = url => (/\.ts$/.test(url) ? stream(0, 12_000) : null);
+  await k.master();
+  await k.list();
+  k.state.parts = 104;
+  await k.list();
+  k.state.gone.add('https://seg.live-video.net/720/307');
+  const bytes = async file => new Uint8Array(await (await k.scope.fetch(`${REC}/media/hls/720p60/${file}`)).arrayBuffer());
+  const piece = await bytes('framegen-live-1.ts');
+  assert.ok(piece.length > 188 * 100 && piece.length < stream(0, 12_000).length / 2);
+  assert.equal(k.reports.at(-1).how, 'cut');
+  const asked = k.state.asked.length;
+  await bytes('framegen-live-1.ts');
+  assert.equal(k.state.asked.slice(asked).filter(u => u.endsWith('102.ts')).length, 0);      // the part is still there
+  const item = [...k.worker.recordings.values()][0].tail[2], now = Date.now();
+  const real = Date.now;
+  Date.now = () => now + 5 * 60_000;
+  try { const before = k.state.asked.length; await bytes('framegen-live-2.ts'); assert.ok(item.known && !k.state.asked.slice(before).some(u => u.includes('seg.live-video.net'))); } finally { Date.now = real; }
+});
+
+test('a live address that ran out is asked for again and the bridge goes on', async () => {
+  const k = kick({ parts: 102 });
+  await k.master();
+  k.state.gone.add(LIVE + '/v1/playlist/live720.m3u8');
+  await k.worker.poll(720);
+  await k.worker.poll(720);
+  assert.equal(k.reports.filter(r => r.type === 'live-address-gone').length, 1);              // not once per poll
+  k.state.gone.clear();
+  await k.worker.newAddresses(LIVE + '/api/video/v1/x.channel.oTGy.m3u8');
+  assert.equal(k.worker.live.get(720).fails, 0);
+  const address = k.worker.live.get(720).url;
+  k.state.otherMaster = true;
+  await k.worker.newAddresses(LIVE + '/api/video/v1/x.channel.OTHER.m3u8');                    // the page is on another channel by now
+  assert.equal(k.worker.live.get(720).url, address);
+  assert.equal((await k.list()).includes('framegen-live-0.ts'), true);
 });
 
 test('far behind live the recording grows by the server\'s own parts only', async () => {
@@ -176,6 +241,18 @@ test('far behind live the recording grows by the server\'s own parts only', asyn
   const files = await k.list();
   assert.equal(files.length, 102 + 6 + 6);              // no more than was announced before
   assert.deepEqual(files.slice(108, 111), ['104.ts', '105.ts', 'framegen-live-8.ts']);   // after the six known live segments
+});
+
+test('a seek from far back to what was announced before gets the live segment', async () => {
+  const k = kick({ parts: 102 });
+  await k.master();
+  await k.list();
+  await k.segment('10.ts');
+  k.state.live = 316;
+  k.later();
+  await k.list();                                       // far back: the server's parts only
+  k.later();
+  assert.equal(await k.segment('framegen-live-7.ts'), 'media https://seg.live-video.net/720/313');
 });
 
 test('back in live, the next rewind starts a new list', async () => {
