@@ -701,8 +701,29 @@
   "kick_live_end": {
     "message": "The recording reached its end before live. Opened again at {time}"
   },
-  "kick_edge": {
+  "kick_edge_minute": {
     "message": "This is the newest part of the recording, about a minute behind live. Speed set to 1x. Click LIVE to skip ahead."
+  },
+  "kick_edge": {
+    "message": "You caught up: about {behind} s behind live. Speed 1x, there is nothing newer yet. Click LIVE to go live."
+  },
+  "kick_bridge_on": {
+    "message": "Kick's own recording ends here. Framegen plays on with the live segments."
+  },
+  "kick_edge_left": {
+    "message": "Speed back to {rate}x"
+  },
+  "kick_bridge_status": {
+    "message": "Live segments: {behind} s behind live"
+  },
+  "kick_bridge_wait": {
+    "message": "Waiting for Kick's next segment"
+  },
+  "kick_bridge_kick": {
+    "message": "Kick alone would stop {kick} s behind live"
+  },
+  "kick_bridge_speed": {
+    "message": "Speed {rate}x near live (you chose {wanted}x)"
   },
   "factor_2": {
     "message": "2× source"

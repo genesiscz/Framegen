@@ -17,13 +17,14 @@
 // stops for a few seconds (the viewer's choice on 2026-12-15, after four jumps in an hour). A click on Kick's LIVE
 // button, or any key or click in the 20 s before, leaves the jump to Kick.
 //
-// Since 2026-12-15 kick-worker-hook.js keeps the playlist of such a recording open, so its length grows about every
-// 25 s and playback does not reach an end at all. Then the end that playback can reach is the newest part of the
-// recording, and opening it again would give the same end: with the hook in place, the keeper opens the recording
-// again only when its length stood still for 90 s, which means the hook does not work for it. Faster than 1x, playback
-// catches up with that newest part, about a minute behind live, and would then wait 8 to 20 s for every new part: within
-// 45 s of it the keeper sets the speed to 1x, once, and says so. Nothing is skipped; Kick's LIVE button goes live.
+// Since 2026-12-15 kick-worker-hook.js keeps the playlist of such a recording open, and since 2026-12-27 it continues the
+// recording with the live segments, so playback comes up to a few seconds behind live and never reaches an end. The
+// speed near live is kick-bridge.js's work then. The keeper opens the recording again only when its length stood still
+// for 90 s, which means the hook does not work for it. Where the hook found no live segments, only the open playlist
+// is left: its newest part is about a minute behind live, and faster than 1x playback would wait 8 to 20 s for every new
+// part, so within 45 s of it the keeper sets the speed to 1x, once, and says so.
 import { t } from './i18n.js';
+import { toast } from './kick-bridge.js';
 
 const NEAR_START_S = 5;       // where a rebuilt source starts when the player lost the position
 const MIN_POSITION_S = 30;    // below this there is nothing worth restoring
@@ -90,18 +91,7 @@ const clock = s => {
   return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(sec).padStart(2, '0');
 };
 
-function toast(text) {
-  const el = document.createElement('div');
-  el.textContent = text;
-  el.style.cssText = 'position:fixed; left:50%; top:72px; transform:translateX(-50%); z-index:2147483646; pointer-events:none;'
-    + 'background:rgba(60,45,10,.92); color:#ffd88a; border:1px solid rgba(255,200,90,.35); border-radius:12px;'
-    + 'padding:8px 14px; font:12px system-ui; box-shadow:0 4px 20px rgba(0,0,0,.4); transition:opacity .4s;';
-  document.documentElement.appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; }, 4500);
-  setTimeout(() => el.remove(), 5000);
-}
-
-export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStorage } = {}) {
+export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStorage, bridge = null } = {}) {
   // Kept per video: other videos play beside the player (Kick's looping rewards animation, 192x152), and their events
   // must not replace or cancel what the player's own video is waiting for.
   const last = new WeakMap();      // video -> its playing recording: { url, duration, position, rate }
@@ -114,7 +104,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   const onChannelPage = () => { try { return /^\/[^/]+\/?$/.test(new URL(location.href).pathname); } catch { return false; } };
   const minSkipS = () => (growing() ? MIN_SKIP_GROWING_S : MIN_SKIP_S);
   const snapshot = video => ({
-    url: location.href, duration: video.duration, position: video.currentTime, rate: video.playbackRate,
+    url: location.href, duration: video.duration, position: video.currentTime, rate: bridge?.wanted(video) || video.playbackRate,
   });
   const discardStale = video => {
     const p = pending.get(video);
@@ -192,12 +182,12 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
       }
       const now = performance.now();
       const length = lengthAt.get(v);
-      if (growing() && length.grew && !length.slowed && v.playbackRate > 1 && v.duration - v.currentTime < EDGE_MARGIN_S
+      if (growing() && !bridge?.active() && length.grew && !length.slowed && v.playbackRate > 1 && v.duration - v.currentTime < EDGE_MARGIN_S
         && now - lastInputAt > INPUT_QUIET_MS) {
         length.slowed = true;   // once for this recording: a speed the viewer sets again stays
         v.playbackRate = 1;
         log('kick: near the newest part of the recording, the speed is back to 1x');
-        toast(t('kick_edge'));
+        toast(t('kick_edge_minute'));
       }
       if (!resume && onChannelPage() && now - lastInputAt > INPUT_QUIET_MS) {
         const l = last.get(v), ahead = now - lengthAt.get(v).at;
