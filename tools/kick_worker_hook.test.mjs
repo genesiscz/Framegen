@@ -341,3 +341,24 @@ test('a worker that stays silent for 15 s (it cannot load its .wasm file) switch
   silent.timers[0].fn();
   assert.equal(silent.store.get('framegen.kickEndless'), 'off');
 });
+
+test('the subtitles of a growing recording stay open past live, and a part that is not made yet has no words', async () => {
+  const k = kick();
+  const at = file => `${REC}/media/hls/subtitles/en/${file}`;
+  const list = end => ['#EXTM3U', '#EXT-X-TARGETDURATION:12', '#EXT-X-PLAYLIST-TYPE:EVENT', '#EXT-X-PROGRAM-DATE-TIME:' + iso(end - 20000), '#EXTINF:10.000,', '7.vtt', '#EXT-X-PROGRAM-DATE-TIME:' + iso(end - 10000), '#EXTINF:10.000,', '8.vtt', '#EXT-X-ENDLIST', ''].join('\n');
+  let end = Date.now() - 25000;
+  k.state.media = url => (url === at('playlist.m3u8') ? list(end) : undefined);
+  const text = await (await k.scope.fetch(at('playlist.m3u8'))).text();
+  assert.equal(text.includes('#EXT-X-ENDLIST'), false);
+  const files = text.split('\n').filter(l => l && l[0] !== '#');
+  assert.deepEqual(files.slice(0, 4), ['7.vtt', '8.vtt', '9.vtt', '10.vtt']);
+  const last = Date.parse(text.match(/DATE-TIME:(\S+)(?![\s\S]*DATE-TIME)/)[1]) + 10000;
+  assert.ok(last > Date.now() + 30000, 'covers the announced live segments');
+  k.state.gone.add(at('9.vtt'));
+  const early = await k.scope.fetch(at('9.vtt'));
+  assert.deepEqual([early.status, await early.text()], [200, 'WEBVTT\n\n']);
+  k.state.gone.clear();
+  assert.equal(await (await k.scope.fetch(at('9.vtt'))).text(), 'media ' + at('9.vtt'));
+  end = Date.now() - 3600_000;                                // a past broadcast
+  assert.equal(await k.scope.fetch(at('playlist.m3u8')), k.state.last);
+});

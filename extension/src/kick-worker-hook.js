@@ -26,7 +26,9 @@
   function playerWorker(scope, base, channelName, TUNE = {}) {
     const RECORDING = /^(https:\/\/stream\.kick\.com\/.+)\/media\/hls\/([^/]+)\/playlist\.m3u8$/;
     const BRIDGE = /^(https:\/\/stream\.kick\.com\/.+)\/media\/hls\/([^/]+)\/framegen-live-(\d+)\.ts/;
+    const SUBTITLES = /^https:\/\/stream\.kick\.com\/.+\/media\/hls\/subtitles\/[^/]+\/(playlist\.m3u8|\d+\.vtt)$/;
     const PART = /^(https:\/\/stream\.kick\.com\/.+)\/media\/hls\/[^/]+\/(\d+)\.ts/;
+    const SUBTITLES_AHEAD_MS = 45000; // past the announced live segments, also when the list is loaded again late
     const FRESH_MS = 5 * 60000;       // a last part older than this: a past broadcast
     const JOIN_MS = 120;              // two parts follow each other when their times differ by less
     const POLL_ACTIVE_MS = 3500;      // the rendition that plays; live segments are about 4 s
@@ -283,6 +285,21 @@
       return lines.join('\n') + '\n';
     }
 
+    /** The playlist of a recording's subtitles, open as well: the player takes a recording for ended as soon as one of its
+     * lists has ended before the position, and Kick then goes live (seen on 2026-12-28 at the first rewind, which goes
+     * to 30 s behind live). Parts under the server's next names cover the time up to a bit past live. */
+    function openSubtitles(text, url) {
+      if (!text.includes('#EXT-X-PLAYLIST-TYPE:EVENT')) return null;
+      const { parts, ended } = parse(text, url);
+      const last = parts[parts.length - 1], n = last && Number((last.u.match(/(\d+)\.vtt/) || [])[1]);
+      if (!ended || !Number.isInteger(n) || !(Date.now() - endOf(last) < FRESH_MS)) return null;
+      const lines = [text.replace(/#EXT-X-ENDLIST\s*$/, '').trimEnd()];
+      for (let p = endOf(last), i = n + 1; p < Date.now() + SUBTITLES_AHEAD_MS; p += last.d * 1000, i++) {
+        lines.push('#EXT-X-PROGRAM-DATE-TIME:' + new Date(Math.round(p)).toISOString(), '#EXTINF:' + last.d.toFixed(3) + ',', i + '.vtt');
+      }
+      return lines.join('\n') + '\n';
+    }
+
     const wait = ms => new Promise(done => scope.setTimeout(done, ms));
 
     /** The answer for a segment that is still being made, handed over whole: a body that arrives as fast as it is filmed
@@ -401,13 +418,18 @@
       if (BRIDGE.test(url)) return fetchUnit(url, init);
       const own = url.match(PART), rec = own && recordings.get(own[1]), part = rec && rec.parts[Number(own[2])];
       if (part) rec.wantedAt = part.p;
+      const subtitles = bare(url).match(SUBTITLES);
       const response = await nativeFetch.call(scope, input, init);
+      if (subtitles && !response.ok && subtitles[1] !== 'playlist.m3u8') return new Response('WEBVTT\n\n', { status: 200, headers: { 'content-type': 'text/vtt' } });   // not made yet: no words
       if (!response.ok || !/\.m3u8(\?|$)/.test(url)) return response;
       try {
         playlistAt = Date.now();
         const text = await response.clone().text();
         if (RECORDING.test(bare(url))) {
           const open = await openRecording(text, url);
+          if (open !== null) return copyOf(response, open);
+        } else if (subtitles) {
+          const open = openSubtitles(text, response.url || url);
           if (open !== null) return copyOf(response, open);
         } else watchPlaylist(response.url || url, text);
       } catch (e) {
