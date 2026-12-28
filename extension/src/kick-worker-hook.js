@@ -271,7 +271,7 @@
       const shown = r ? extend(rec, parts) : parts.map(({ p, d, u }) => ({ p, d, name: u.split('/').pop() }));
       const known = rec.tail.filter(x => x.known).length;
       report('playlist', {
-        height, asked: rec.asked, bridge: !!r, near: rec.near, serverEnd: endOf(last), liveEnd: known ? endOf(rec.tail[known - 1]) : endOf(last),
+        recording: key, height, asked: rec.asked, bridge: !!r, near: rec.near, serverEnd: endOf(last), liveEnd: known ? endOf(rec.tail[known - 1]) : endOf(last),
         end: endOf(shown[shown.length - 1]), length: shown.reduce((sum, x) => sum + x.d, 0), live: known, ahead: rec.tail.length - known,
       });
       const lines = [...head];

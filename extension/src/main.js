@@ -27,7 +27,8 @@ export async function boot() {
   const notices = new Notices();
   const subtitles = new Subtitles();
   if (window.top === window && /(^|\.)kick\.com$/.test(location.hostname)) {
-    watchKickDvr({ log, bridge: watchKickBridge({ log, showStatus: () => settings.cfg.showWarnings }) });
+    // read by the small windows (multi/index.js), where they are there: a rewound stream stays where it is on its way to one and back
+    globalThis.__framegenKickPlaces = watchKickDvr({ log, bridge: watchKickBridge({ log, showStatus: () => settings.cfg.showWarnings }) });
   }
   let controls = null;
   let bar = null;

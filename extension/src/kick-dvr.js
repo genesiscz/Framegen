@@ -32,6 +32,7 @@ const RESTORE_WINDOW_MS = 10_000;
 const PLACE_KEY = 'framegen.kickPlace';
 const PLACE_SAVE_MS = 2000;          // how often the place of a playing recording is written down
 const RESUME_MAX_AGE_MS = 6 * 3600_000;
+const SWITCH_WAIT_MS = 40_000;       // how long a page may take to open and play, from the click on
 const RESUME_WAIT_MS = 15_000;       // how long the recording may take to open after the key
 const MIN_SKIP_S = 20;               // a jump to live at the end of a recording that skips less is left to Kick
 const MIN_SKIP_GROWING_S = 90;       // the same where recordings grow (kick-worker-hook.js): longer than any step seen
@@ -97,6 +98,9 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
   const last = new WeakMap();      // video -> its playing recording: { url, duration, position, rate }
   const pending = new WeakMap();   // video -> `last` at the moment its source was torn down, with an expiry
   const lengthAt = new WeakMap();  // video -> { duration, at }: since when its recording has that length
+  const channelOf = new WeakMap(); // video -> the page its source belongs to: the address changes before the player does
+  const places = new Map();        // page -> where its rewound stream is, for a stream that leaves the page for a small window
+  const page = () => { try { return new URL(location.href).pathname.toLowerCase().replace(/\/$/, ''); } catch { return ''; } };
   const main = v => v instanceof HTMLVideoElement && v.offsetWidth > 100;
   // the mark of kick-worker-hook.js: the player's worker keeps the playlists of growing recordings open
   const growing = () => !!document.documentElement?.dataset?.framegenKickWorker;
@@ -117,7 +121,8 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     try { if (value) storage?.setItem(PLACE_KEY, JSON.stringify(value)); else storage?.removeItem(PLACE_KEY); }
     catch { /* storage unavailable */ }
   };
-  let resume = read();     // the place from before this page load, until it is used or dropped
+  let resume = read();     // the place from before this page load, until it is used or dropped; `why`: reload, end, switch
+  if (resume) resume.why = 'reload';
   let rewindSent = false;  // the key that makes Kick open the recording was pressed
   let recordingSeen = false;
   let savedAt = -Infinity;
@@ -129,6 +134,11 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     if (now - savedAt < PLACE_SAVE_MS) return;
     savedAt = now;
     store({ ...snapshot(v), at: Date.now() });
+  };
+  const keepPlace = v => {
+    if (v.currentTime < MIN_POSITION_S) return;
+    const recording = bridge?.recording?.(v);
+    if (recording) places.set(channelOf.get(v), { ...recording, position: v.currentTime, duration: v.duration, rate: bridge.wanted(v) || v.playbackRate });
   };
   // Kick goes live (by itself at the end, or sent by the keeper just before); once live plays, the recording is opened
   // again and the place put back
@@ -154,6 +164,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     v.currentTime = to;
     const speedLost = rate && v.playbackRate === v.defaultPlaybackRate && rate !== v.playbackRate;
     if (speedLost) v.playbackRate = rate;
+    if (why === 'switch') { log('kick: back on its page, at', to.toFixed(1)); return; }
     const atEnd = why === 'end';
     log(atEnd ? 'kick: the recording ended behind live, back to' : 'kick: back to the place from before the reload,',
       to.toFixed(1), speedLost ? `at ${rate}x` : '');
@@ -164,13 +175,14 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     document.addEventListener(type, e => {
       if (!e.isTrusted) return;
       lastInputAt = performance.now();
-      if (resume) { resume = null; log('kick: the viewer acted first, the place is dropped'); }
+      if (resume && resume.why !== 'switch') { resume = null; log('kick: the viewer acted first, the place is dropped'); }
     }, true);
   }
 
   const note = e => {
     const v = e.target;
     if (!main(v)) return;
+    if (!channelOf.has(v)) channelOf.set(v, page());
     discardStale(v);
     if (pending.has(v)) return;
     if (Number.isFinite(v.duration) && v.duration > 0) {
@@ -199,8 +211,8 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
           return;
         }
       }
-      if (e.type === 'timeupdate') savePlace(v);
-    } else { last.delete(v); lengthAt.delete(v); }
+      if (e.type === 'timeupdate') { savePlace(v); keepPlace(v); }
+    } else { last.delete(v); lengthAt.delete(v); if (v.duration === Infinity) places.delete(channelOf.get(v)); }
   };
   const settle = e => {
     const v = e.target;
@@ -210,10 +222,10 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
         if (resume && !rewindSent && resume.url === location.href) pressRewind();
         else if (!resume && recordingSeen) { recordingSeen = false; store(null); }   // the viewer went back to live
       } else if (resume && Number.isFinite(v.duration)) {
-        if (rewindSent) { resumePlace(v); return; }
+        if (rewindSent || (resume.why === 'switch' && resume.url === location.href)) { resumePlace(v); return; }
         // a page that starts in a recording (a past broadcast): Kick keeps its own place there. The keeper's own seek
         // to the end plays too, before Kick goes live
-        if (resume.why !== 'end') resume = null;
+        if (resume.why === 'reload') resume = null;
       }
     }
     discardStale(v);
@@ -235,6 +247,7 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     const v = e.target, l = last.get(v), length = lengthAt.get(v);
     last.delete(v);
     lengthAt.delete(v);
+    channelOf.delete(v);
     if (!l || l.url !== location.href) return;
     if (resume?.why === 'end' && !rewindSent && resume.url === l.url) return;   // the keeper sent it live: the place is set
     const now = performance.now();
@@ -245,4 +258,17 @@ export function watchKickDvr({ log = () => {}, storage = globalThis.sessionStora
     pending.set(v, { ...l, expires: now + RESTORE_WINDOW_MS });
   }, true);
   for (const type of ['seeked', 'playing']) document.addEventListener(type, settle, true);
+
+  return {
+    /** Where the rewound stream of a page (/<channel>) is: { address, at, position, duration, rate }, or null when it plays live. */
+    placeOf: path => places.get(path.toLowerCase()) || null,
+    /** The page `url` opens now, or is about to: its stream is to play at `position()`, asked when the recording is there. */
+    resumeAt(url, { position, duration, rate = 1 }) {
+      const r = resume = { url, duration, rate, at: Date.now(), why: 'switch', get position() { return position(); } };
+      rewindSent = false;
+      store(r);                      // in case the page is loaded anew
+      setTimeout(() => { if (resume === r) resume = null; }, SWITCH_WAIT_MS);
+    },
+    forget() { if (resume?.why === 'switch') resume = null; },
+  };
 }

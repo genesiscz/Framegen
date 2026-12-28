@@ -190,5 +190,7 @@ export function watchKickBridge({ log = () => {}, showStatus = () => true, stora
 
   const read = () => ({ now: new Date().toISOString(), channel: channelName, active: active(), list, lags, segmentS, place: video && active() ? brief(video, place(video)) : null, settled, entries, previous });
   globalThis.__framegenKickLog = read;
-  return { active, read, /** the speed the viewer chose, which the one in the element can be below */ wanted: v => (v === video && active() ? wanted : null) };
+  /** The recording `v` plays: its address on the server, and when the picture on screen was streamed (ms since 1970); or null. */
+  const recording = v => (list?.recording && Number.isFinite(v.duration) && Math.abs(v.duration - list.length) <= 60 ? { address: list.recording, at: place(v).pdt } : null);
+  return { active, read, recording, /** the speed the viewer chose, which the one in the element can be below */ wanted: v => (v === video && active() ? wanted : null) };
 }

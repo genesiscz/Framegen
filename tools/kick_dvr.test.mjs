@@ -40,7 +40,7 @@ test('a rebuild long after the rewind still goes back, though the new recording 
 
 const NOW = 1_800_000_000_000;
 
-function watchFixture(t, { storage } = {}) {
+function watchFixture(t, { storage, bridge } = {}) {
   const handlers = new Map();
   const keys = [];
   let now = 0;
@@ -69,8 +69,9 @@ function watchFixture(t, { storage } = {}) {
   t.mock.method(performance, 'now', () => now);
   t.mock.method(Date, 'now', () => NOW + now);
   t.mock.method(globalThis, 'setTimeout', () => {});
-  watchKickDvr({ storage });
+  const places = watchKickDvr({ storage, bridge });
   return {
+    places,
     Video,
     keys,
     dispatch: (name, target, extra = {}) => { for (const handler of handlers.get(name) || []) handler({ target, type: name, ...extra }); },
@@ -477,4 +478,46 @@ test('the end of a past broadcast is left alone: no live stream is behind it', t
   video.duration = Infinity;
   dispatch('playing', video);
   assert.equal(keys.length, 0);
+});
+
+const recordingBridge = { active: () => false, wanted: () => null, recording: () => ({ address: 'https://stream.kick.com/a/b', at: NOW - 300_000 }) };
+
+test('the place of a rewound stream is known for its page, also when the address changes first, until it plays live', t => {
+  const { Video, dispatch, location, places } = watchFixture(t, { bridge: recordingBridge });
+  const video = new Video(900);
+  video.duration = 1200;
+  const name = new URL(url).pathname;
+  dispatch('timeupdate', video);
+  assert.equal(places.placeOf(name).position, 900);
+  assert.equal(places.placeOf(name).address, 'https://stream.kick.com/a/b');
+  location.href = 'https://kick.com/another';                 // back in the history: the old picture still plays
+  video.currentTime = 901;
+  dispatch('timeupdate', video);
+  assert.equal(places.placeOf('/another'), null);
+  assert.equal(places.placeOf(name).position, 901);
+  location.href = url;
+  dispatch('emptied', video);
+  video.duration = Infinity;
+  dispatch('timeupdate', video);
+  assert.equal(places.placeOf(name), null);
+});
+
+test('a page that opens again goes to where its window is by then, and a click on the way does not stop it', t => {
+  const { Video, dispatch, keys, location, places } = watchFixture(t, { bridge: recordingBridge });
+  let at = 900;
+  places.resumeAt('https://kick.com/another', { position: () => at, duration: 1200, rate: 1.5 });
+  const video = new Video(5);
+  video.duration = Infinity;
+  dispatch('playing', video);
+  assert.equal(keys.length, 0);                               // still the former page
+  location.href = 'https://kick.com/another';
+  dispatch('playing', video);
+  assert.equal(keys.length, 1);
+  dispatch('pointerdown', video, { isTrusted: true });
+  at = 912;
+  video.duration = 1210;
+  video.currentTime = 1200;
+  dispatch('playing', video);
+  assert.equal(video.currentTime, 912);
+  assert.equal(video.playbackRate, 1.5);
 });
