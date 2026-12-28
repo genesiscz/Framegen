@@ -447,6 +447,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   }
   function cancelArrival() {
     const e = arriving.entry, v = arriving.video;
+    arriving.listening?.abort();
     arriving = null;
     if (v && silenced.has(v)) soundBack(v);
     stage.busy('');
@@ -465,9 +466,11 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     requestAnimationFrame(follow);
   }
   function watchVideo(a, v) {
+    a.listening?.abort();                                  // the site keeps its <video>: a set of listeners for each switch would pile up on it
+    const { signal } = a.listening = new AbortController();
     Object.assign(a, { video: v, src: v.currentSrc, time: v.currentTime });
-    for (const type of ['emptied', 'loadedmetadata']) v.addEventListener(type, () => { if (arriving === a) a.fresh = performance.now(); });
-    for (const type of ['play', 'playing', 'volumechange']) v.addEventListener(type, () => { if (arriving === a && a.fresh !== null) silence(a, v); });
+    for (const type of ['emptied', 'loadedmetadata']) v.addEventListener(type, () => { if (arriving === a) a.fresh = performance.now(); }, { signal });
+    for (const type of ['play', 'playing', 'volumechange']) v.addEventListener(type, () => { if (arriving === a && a.fresh !== null) silence(a, v); }, { signal });
   }
   /** One sound: the site's player stays silent until its picture shows. It must not take that for the viewer's wish and keep it,
    * so it does not hear of the change (hushed), and gets back what it had set itself. */
@@ -507,6 +510,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   function handOver(a, v) {
     const e = a.entry;
     arriving = null;
+    a.listening?.abort();
     if (e.stream) e.stream.video.muted = true;
     if (v) soundBack(v);
     if (v && a.paused && a.fresh === null) v.play().catch(() => {});
