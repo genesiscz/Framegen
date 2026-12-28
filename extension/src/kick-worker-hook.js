@@ -80,7 +80,8 @@
         else if (line[0] !== '#') { parts.push({ p, d, u: line, title }); p += d * 1000; }
         else if (!started) head.push(line);
       }
-      for (const part of parts) if (!/^[a-z]+:/i.test(part.u)) part.u = new URL(part.u, url).href;
+      const folder = url.split('?')[0].replace(/[^/]*$/, '');       // plain names ("1549.ts") are the rule: no URL object for each
+      for (const part of parts) if (!/^[a-z]+:/i.test(part.u)) part.u = /^[\w.-]+$/.test(part.u) ? folder + part.u : new URL(part.u, url).href;
       return { head, parts, ended };
     }
 
@@ -299,7 +300,10 @@
     async function wholePart(url, init) {
       if (lastPart && lastPart.url === url) return lastPart.response.clone();
       const response = await nativeFetch.call(scope, url, init);
-      if (response.ok) lastPart = { url, response: response.clone() };
+      if (response.ok) {
+        const kept = lastPart = { url, response: response.clone() };                // up to 14 MB: not longer than the segments of it need
+        scope.setTimeout(() => { if (lastPart === kept) lastPart = null; }, 30000);
+      }
       return response;
     }
 
