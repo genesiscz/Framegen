@@ -12,12 +12,25 @@ const CONFIG = {
 };
 // a small window keeps little; the main one keeps enough to survive a slow moment
 const SMALL = { maxBufferLength: 8, maxMaxBufferLength: 12, backBufferLength: 2, maxBufferSize: 6e6 };
+// a rewound live stream plays from its recording, which grows: never pulled to its end
+const GROWING = { liveMaxLatencyDurationCount: Infinity };
 const MAIN = { maxBufferLength: 20, maxMaxBufferLength: 30, backBufferLength: 10, maxBufferSize: 60e6 };
 
+/** Kick ends the recording's playlist with an end mark although the stream goes on. Without it the list is asked for again. */
+export function openEnd(text, now = Date.now()) {
+  const last = Date.parse(text.match(/#EXT-X-PROGRAM-DATE-TIME:(\S+)(?![\s\S]*#EXT-X-PROGRAM-DATE-TIME)/)?.[1]);
+  return now - last > 5 * 60_000 ? text : text.replace(/#EXT-X-ENDLIST\s*/, '');       // no new part for long: the stream is over
+}
+const growingLoader = Lib => class extends Lib.DefaultConfig.loader {
+  load(context, config, callbacks) {
+    super.load(context, config, { ...callbacks, onSuccess: (response, ...rest) => { if (typeof response.data === 'string') response.data = openEnd(response.data); callbacks.onSuccess(response, ...rest); } });
+  }
+};
+
 export class StreamVideo {
-  /** `variant` from sources.js; `onFatal(reason)` when it cannot go on by itself (the address expired, the stream ended). */
-  constructor({ variant, vod = false, main = false, journal, label, onFatal = () => {}, onStep = () => {}, onWaiting = () => {} }) {
-    Object.assign(this, { variant, vod, journal, label, onFatal, onStep });
+  /** `growing`: the recording of a stream in progress (then `vod` too). `variant` from sources.js; `onFatal(reason)` when it cannot go on by itself (the address expired, the stream ended). */
+  constructor({ variant, vod = false, growing = false, main = false, journal, label, onFatal = () => {}, onStep = () => {}, onWaiting = () => {} }) {
+    Object.assign(this, { variant, vod, growing, journal, label, onFatal, onStep });
     this.video = document.createElement('video');
     this.video.muted = true;
     this.video.playsInline = true;
@@ -38,7 +51,7 @@ export class StreamVideo {
     const Lib = await load();
     if (this.dead) return;
     if (!Lib.isSupported()) throw new Error('this browser cannot play HLS');
-    const hls = this.hls = new Lib({ ...CONFIG, ...(this.main ? MAIN : SMALL), ...(position !== null && { startPosition: position }) });
+    const hls = this.hls = new Lib({ ...CONFIG, ...(this.main ? MAIN : SMALL), ...(this.growing && { ...GROWING, pLoader: growingLoader(Lib) }), ...(position !== null && { startPosition: position }) });
     let recovered = 0;
     hls.on(Lib.Events.LEVEL_LOADED, () => { if (!this.bytes) this.onStep('video'); });
     hls.on(Lib.Events.FRAG_LOADED, (_, d) => { if (!this.bytes) this.onStep('picture'); this.bytes += d.frag?.stats?.loaded || 0; });

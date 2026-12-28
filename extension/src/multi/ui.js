@@ -174,6 +174,12 @@ export class Window {
     const s = Math.round((performance.now() - this.since) / 1000);
     this.whyEl.textContent = [note, s >= 2 ? s + ' s' : ''].filter(Boolean).join(' \u00b7 ');
   }
+  /** How far behind live a rewound stream is, in place of the viewers. `at`: when its picture was streamed. */
+  behind(at) {
+    if (at === null) return;
+    const s = Math.max(0, Math.round((Date.now() - at) / 1000)), two = n => String(n).padStart(2, '0');
+    this.viewersEl.textContent = '\u2212' + (s >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s % 3600 / 60)) : Math.floor(s / 60)) + ':' + two(s % 60);
+  }
   put(place) { this.place = place; Object.assign(this.node.style, { left: place.x + 'px', top: place.y + 'px', width: place.w + 'px', height: place.w / RATIO + 'px' }); }
   describe({ source, info, sound }) {
     this.siteEl.dataset.site = source.site;

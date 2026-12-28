@@ -12,7 +12,7 @@
 // What it costs is kept down: nothing is loaded before the first stream; small windows take a small quality and keep a few
 // seconds; in a hidden tab they stop; Framegen works on the main video only. __framegenMultiLog() has every step with its time.
 import { t } from '../i18n.js';
-import { parseSource, keyOf, fromKey, pageUrl, pickVariant, playsHere, resolve, withTries } from './sources.js';
+import { parseSource, keyOf, fromKey, pageUrl, pickVariant, playsHere, recordingVariants, resolve, withTries } from './sources.js';
 import { StreamVideo } from './stream.js';
 import { Chats } from './chat.js';
 import { freePlace, fit } from './layout.js';
@@ -28,6 +28,8 @@ const REFRESH_MS = 90_000;
 const GOOD_HEIGHT = 720;                      // the site's player starts small: it is shown from this quality on ...
 const GOOD_WAIT_MS = 6000;                     // ... or when it has played this long
 const ARRIVE_MAX_MS = 25_000;
+const REWOUND_MIN_MS = 60_000;                 // closer to live than this a window plays live: the recording ends up to 54 s behind
+const REWOUND_WAIT_MS = 15_000;                // the site's player opens live and goes to the place of a rewound stream then
 const DEFAULTS = { small: 360, main: 0, fullChat: false };
 
 const SITES = {
@@ -76,7 +78,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     onPromote: key => { panel.toggle(false); promote(key); }, onRemove: key => remove(key), onSettings: saveSettings, numbers: describeNumbers });
 
   // ---- what is remembered ----
-  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify({ home: homeKey, group: [...group], keys: [...entries.values()].filter(e => !e.home && e !== arriving?.entry).map(e => e.key) })); } catch { /* no storage */ } };
+  const tabState = () => { try { sessionStorage.setItem(TAB_KEY, JSON.stringify({ home: homeKey, group: [...group], rewound: keptPlaces(), keys: [...entries.values()].filter(e => !e.home && e !== arriving?.entry).map(e => e.key) })); } catch { /* no storage */ } };
   const savePlaces = () => {
     places = smallOnes().map(e => ({ x: e.win.place.x / innerWidth, y: e.win.place.y / innerHeight, w: e.win.place.w / innerWidth }));
     persist();
@@ -96,13 +98,30 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     return freePlace(taken, box()?.getBoundingClientRect() || { x: 0, y: 0, ...view }, view);
   };
 
+  // ---- a rewound live stream (Kick) ----
+  // `e.rewound`: { address, position, duration, rate }: the window plays the recording from there. What the site's player had
+  // comes from kick-dvr.js, which puts it back there too when the channel's page opens again.
+  const kickPlaces = () => globalThis.__framegenKickPlaces || null;
+  const rewoundOf = source => {
+    const p = source?.site === 'kick' && siteName === 'kick' && source.kind === 'live' ? kickPlaces()?.placeOf('/' + source.id) : null;
+    return p && Date.now() - p.at >= REWOUND_MIN_MS ? { address: p.address, position: p.position, duration: p.duration, rate: p.rate } : null;
+  };
+  const positionOf = e => { const at = e.stream?.video.currentTime; if (at > 1) e.rewound.position = at; return e.rewound.position; };
+  const keptPlaces = () => {
+    const out = {}, home = homeSource(), own = rewoundOf(home);
+    if (own) out[keyOf(home)] = own;
+    for (const e of entries.values()) if (e.rewound) { positionOf(e); out[e.key] = e.rewound; }
+    return out;
+  };
+  const isPlace = p => typeof p?.address === 'string' && p.address.startsWith('https://stream.kick.com/') && Number.isFinite(p.position) && Number.isFinite(p.duration);
+
   // ---- streams ----
-  function addSource(source, { place = null, quiet = false } = {}) {
+  function addSource(source, { place = null, quiet = false, rewound = null } = {}) {
     const key = keyOf(source);
     if (key === homeKey && box()) { if (!quiet) panel.say(t('streams_is_main')); return false; }
     if (entries.has(key)) return true;
     if (smallOnes().filter(e => !e.home).length >= MAX_SMALL) { panel.say(t('streams_max')); if (panel.node.hidden) panel.toggle(true), panel.say(t('streams_max')); return false; }
-    const e = makeEntry(source, place || newPlace());
+    const e = makeEntry(source, place || newPlace(), { rewound });
     group.add(key);
     journal.say('add', 'adding ' + key, { key });
     if (hasPage(source)) document.dispatchEvent(new CustomEvent('framegen-prepare-channel', { detail: '/' + source.id }));
@@ -113,7 +132,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   }
   function makeEntry(source, place, extra = {}) {
     const key = keyOf(source);
-    const e = { key, source, info: null, stream: null, next: null, chat: null, sound: false, home: false, error: null, retries: [], ...extra };
+    const e = { key, source, info: null, stream: null, next: null, chat: null, sound: false, home: false, rewound: null, error: null, retries: [], ...extra };
     e.win = new Window({ place, onPromote: () => promote(key), onClose: () => remove(key), onSound: () => sound(e), onMoved: savePlaces, onRetry: () => load(e) });
     e.win.describe(e);
     layer.append(e.win.node);
@@ -141,6 +160,11 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
         step(e, 'streams_step_find', { name: e.info?.name || e.source.channel || e.source.id, site: siteLabel });
       });
       if (entries.get(e.key) !== e) return;
+      if (e.rewound) {
+        try { info.variants = await withTries(() => recordingVariants(e.rewound.address)); journal.say('rewound', `${e.key} goes on at ${e.rewound.position.toFixed(0)} s of its recording`, { key: e.key }); }
+        catch (error) { journal.say('rewound-failed', `${e.key}: its recording does not open (${error.message}), live instead`, { key: e.key }); e.rewound = null; }
+        if (entries.get(e.key) !== e) return;
+      }
       e.info = info;
       journal.time('find', performance.now() - t0);
       if (!e.chat && info.chat) e.chat = chats.open(e.source.site, info.chat);
@@ -177,13 +201,13 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     e.next = null;
     if (e.stream && e.stream.variant.url === variant.url) { e.stream.setMain(main); settled(e); return; }
     const t0 = performance.now(), old = e.stream;
-    const next = e.next = new StreamVideo({ variant, vod: e.source.kind === 'vod', main, journal, label: e.key, onFatal: reason => failed(e, next, reason),
+    const next = e.next = new StreamVideo({ variant, vod: e.source.kind === 'vod' || !!e.rewound, growing: !!e.rewound, main, journal, label: e.key, onFatal: reason => failed(e, next, reason),
       onStep: what => step(e, { playlist: 'streams_step_playlist', video: 'streams_step_video', picture: 'streams_step_picture' }[what], { height: variant.height }),
       onWaiting: on => waiting(e, next, on) });
     if (old && main) stage.busy(t('streams_step_better', { from: old.variant.height, to: variant.height }));
     if (old) next.video.style.opacity = '0';
     screenOf(e).prepend(next.video);
-    await next.start({ position: old && next.vod ? old.video.currentTime : null });
+    await next.start({ position: e.rewound ? positionOf(e) : old && next.vod ? old.video.currentTime : null });
     await Promise.race([next.firstFrame, new Promise(done => setTimeout(done, 12_000))]);
     if (e.next !== next) return;
     if (next.firstFrameMs === undefined) {
@@ -234,6 +258,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     // a new address: Kick's and Twitch's run out, and a stream that ended says so now
     setTimeout(() => {
       if (entries.get(e.key) !== e) return;
+      if (e.rewound) positionOf(e);
       e.next?.destroy(); e.next = null;
       e.stream?.destroy(); e.stream = null;
       load(e);
@@ -332,7 +357,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   function windowForHome(source, place, home) {
     const v = siteVideo();
     if (v && !silenced.has(v)) volume = { level: v.volume, muted: v.muted };
-    const e = source && !entries.has(keyOf(source)) ? makeEntry(source, place, { home }) : null;
+    const e = source && !entries.has(keyOf(source)) ? makeEntry(source, place, { home, rewound: rewoundOf(source) }) : null;
     if (e && v?.videoWidth) {
       try {
         const c = el('canvas', { width: 480, height: Math.round(480 * v.videoHeight / v.videoWidth) });
@@ -353,6 +378,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     mainKey = null;
     chatPanel.hide();
     const v = siteVideo();
+    if (v && home?.rewound && Number.isFinite(v.duration)) v.currentTime = positionOf(home);
     v?.play().catch(() => {});
     toWindow(e, place);
     if (home) { home.win.node.remove(); if (home.stream) { move(stage.screen, home.stream.video); stage.video = home.stream.video; home.stream.video.muted = true; } cover(home, t0); } else hideStage();
@@ -425,6 +451,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     // a page without a player (a list, a channel that is offline): the picture stays at its window until the new page has one
     a.rect ??= { left: place.x, top: place.y, width: place.w, height: place.w * 9 / 16 };
     arriving = a;
+    if (e.rewound) kickPlaces()?.resumeAt(homeKey === e.key ? location.href : location.origin + '/' + e.source.id, { ...e.rewound, position: () => positionOf(e) });
+    else kickPlaces()?.forget();
     // the site often keeps its <video> and gives it the new stream: `fresh` is when it lets go of the old one
     if (v) {
       watchVideo(a, v);
@@ -503,6 +531,12 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (v.currentSrc !== a.src || v.currentTime < a.time - 1) a.fresh ??= now;
     if (a.fresh === null || v.paused || v.readyState < 3 || v.currentTime < 0.1) return;
     silence(a, v);
+    if (e.rewound && !a.placed) {
+      a.livesAt ??= now;
+      a.placed = Number.isFinite(v.duration) && Math.abs(v.currentTime - positionOf(e)) < 8;
+      if (!a.placed && now - a.livesAt < REWOUND_WAIT_MS) return;
+      if (!a.placed) { a.placed = true; journal.say('place-lost', `${e.key}: the site's player did not go back to ${positionOf(e).toFixed(0)} s, it plays live`, { key: e.key }); }
+    }
     a.playsAt ??= now;
     if (v.videoHeight < Math.min(GOOD_HEIGHT, e.next?.variant.height || e.stream?.variant.height || GOOD_HEIGHT) && now - a.playsAt < GOOD_WAIT_MS) return;
     handOver(a, v);
@@ -571,7 +605,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
   }
   function tick() {
     if (location.href !== href) navigated();
-    for (const e of smallOnes()) e.win.count(e.note);
+    for (const e of smallOnes()) { e.win.count(e.note); if (e.rewound && e.stream) e.win.behind(e.stream.wallTime); }
     const shown = mainKey || leaving;
     if (shown) {
       const target = box();
@@ -629,6 +663,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (document.hidden) holdTimer = setTimeout(() => { for (const e of smallOnes()) if (e.stream && !e.sound) { e.stream.hold(); e.held = true; } journal.note('hidden'); }, HIDDEN_HOLD_MS);
     else for (const e of entries.values()) if (e.held) { e.held = false; e.stream?.resume(); }
   });
+  addEventListener('pagehide', tabState);
   setInterval(tick, 500);
   // back and forward: before the page is rebuilt, while the site's player still has the picture of the stream that is left
   try { globalThis.navigation?.addEventListener('currententrychange', () => tick()); } catch { /* the 500 ms above */ }
@@ -641,7 +676,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
     if (saved?.settings) for (const k of Object.keys(DEFAULTS)) if (typeof saved.settings[k] === typeof DEFAULTS[k]) settings[k] = saved.settings[k];
     if (Array.isArray(saved?.places)) places = saved.places.filter(p => [p?.x, p?.y, p?.w].every(Number.isFinite)).slice(0, MAX_SMALL + 1);
     ready = true;
-    let keys = [];                                          // before tick(), which writes the list of this page
+    let keys = [], rewound = {};                            // before tick(), which writes the list of this page
     try {
       const kept = JSON.parse(sessionStorage.getItem(TAB_KEY) || 'null');
       keys = Array.isArray(kept) ? kept : kept?.keys || [];    // a plain list until 2026-12-27
@@ -650,6 +685,9 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
       for (const k of [...keys, ...(kept?.group || [])]) group.add(k);
       if (kept?.home && kept.home !== nowKey && group.has(kept.home) && !keys.includes(kept.home)) keys = keys.includes(nowKey) ? keys.map(k => (k === nowKey ? kept.home : k)) : [...keys, kept.home];
       keys = keys.filter(k => k !== nowKey);
+      for (const [k, p] of Object.entries(kept?.rewound || {})) if (isPlace(p)) rewound[k] = p;
+      // the page is a stream that was a rewound window; a plain reload is kick-dvr.js's own
+      if (rewound[nowKey] && kept.home !== nowKey) kickPlaces()?.resumeAt(location.href, { ...rewound[nowKey], position: () => rewound[nowKey].position });
     } catch { /* none */ }
     tick();
     const handoff = stored?.[HANDOFF_KEY];
@@ -657,7 +695,7 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
       chrome.storage.local.remove(HANDOFF_KEY);
       if (Date.now() - handoff.at < 60_000 && Array.isArray(handoff.keys)) keys = [...new Set([...handoff.keys, ...keys])];
     }
-    for (const key of keys.slice(0, MAX_SMALL)) { const s = fromKey(key); if (s) addSource(s, { quiet: true }); }
+    for (const key of keys.slice(0, MAX_SMALL)) { const s = fromKey(key); if (s) addSource(s, { quiet: true, rewound: rewound[key] || null }); }
     changed();
   };
   try { chrome.storage.local.get([STORE_KEY, HANDOFF_KEY], begin); } catch { begin(null); }

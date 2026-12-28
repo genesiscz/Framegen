@@ -118,6 +118,14 @@ export async function resolve(source, onStep = () => {}) {
   return { ...info, variants };
 }
 
+/** The qualities of a Kick stream's recording, by its address on the server. */
+export async function recordingVariants(address) {
+  const master = address + '/media/hls/master.m3u8', r = await get(master);
+  const variants = r.status === 200 ? parseMaster(r.text, master) : [];
+  if (!variants.length) throw new Error('recording status ' + r.status);
+  return variants;
+}
+
 async function kick({ kind, id, channel }) {
   if (kind === 'vod') {
     if (!channel) throw Object.assign(new Error('a past Kick stream needs its full address'), { code: 'missing' });
