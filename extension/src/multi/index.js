@@ -684,7 +684,8 @@ export function watchStreams({ log = () => {}, onMain = () => {} } = {}) {
       const now = homeSource(), nowKey = now && keyOf(now);
       for (const k of [...keys, ...(kept?.group || [])]) group.add(k);
       if (kept?.home && kept.home !== nowKey && group.has(kept.home) && !keys.includes(kept.home)) keys = keys.includes(nowKey) ? keys.map(k => (k === nowKey ? kept.home : k)) : [...keys, kept.home];
-      keys = keys.filter(k => k !== nowKey);
+      // whatever the moment of the load: also the stream that was between its window and its page
+      keys = [...new Set([...keys, ...(kept?.group || [])])].filter(k => k !== nowKey);
       for (const [k, p] of Object.entries(kept?.rewound || {})) if (isPlace(p)) rewound[k] = p;
       // the page is a stream that was a rewound window; a plain reload is kick-dvr.js's own
       if (rewound[nowKey] && kept.home !== nowKey) kickPlaces()?.resumeAt(location.href, { ...rewound[nowKey], position: () => rewound[nowKey].position });
