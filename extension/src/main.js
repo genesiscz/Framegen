@@ -12,6 +12,7 @@ import { svgIcon } from './ui/icons.js';
 import { usesSiteControls, inFeed, keepTwitchControlsAboveOverlay, biggestVideo, autoStartEligible } from './sites.js';
 import { installBenchBridge, benchToken } from './bench.js';
 import { watchKickDvr } from './kick-dvr.js';
+import { watchKickBridge } from './kick-bridge.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 
 export const VERSION = chrome.runtime.getManifest().version;
@@ -25,7 +26,10 @@ export async function boot() {
   const overlay = new Overlay({ log });
   const notices = new Notices();
   const subtitles = new Subtitles();
-  if (window.top === window && /(^|\.)kick\.com$/.test(location.hostname)) watchKickDvr({ log });
+  if (window.top === window && /(^|\.)kick\.com$/.test(location.hostname)) {
+    // read by the small windows (multi/index.js), where they are there: a rewound stream stays where it is on its way to one and back
+    globalThis.__framegenKickPlaces = watchKickDvr({ log, bridge: watchKickBridge({ log, showStatus: () => settings.cfg.showWarnings }) });
+  }
   let controls = null;
   let bar = null;
   let split = null;

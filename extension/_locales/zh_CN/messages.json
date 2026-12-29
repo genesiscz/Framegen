@@ -707,8 +707,29 @@
   "kick_live_end": {
     "message": "录像在直播之前到了结尾。已在 {time} 重新打开"
   },
-  "kick_edge": {
+  "kick_edge_minute": {
     "message": "这是录像的最新部分，比直播晚约一分钟。速度已设为 1x。点击 LIVE 可跳到直播。"
+  },
+  "kick_edge": {
+    "message": "已追上直播：约落后 {behind} 秒。暂时没有更新的内容，速度为 1x。点击 LIVE 可跳到直播。"
+  },
+  "kick_bridge_on": {
+    "message": "Kick 自己的录像到此为止。Framegen 用直播分段继续播放。"
+  },
+  "kick_edge_left": {
+    "message": "速度已恢复为 {rate}x"
+  },
+  "kick_bridge_status": {
+    "message": "直播分段：落后直播 {behind} 秒"
+  },
+  "kick_bridge_wait": {
+    "message": "正在等待 Kick 的下一个分段"
+  },
+  "kick_bridge_kick": {
+    "message": "仅用 Kick 会停在直播前 {kick} 秒"
+  },
+  "kick_bridge_speed": {
+    "message": "接近直播，速度 {rate}x（您选择了 {wanted}x）"
   },
   "factor_2": {
     "message": "源帧率的 2 倍"

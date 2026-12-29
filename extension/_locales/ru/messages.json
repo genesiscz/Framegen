@@ -707,8 +707,29 @@
   "kick_live_end": {
     "message": "Запись дошла до конца раньше эфира. Снова открыта на {time}"
   },
-  "kick_edge": {
+  "kick_edge_minute": {
     "message": "Это самая новая часть записи, примерно на минуту позади эфира. Скорость 1x. Нажмите LIVE, чтобы перейти к эфиру."
+  },
+  "kick_edge": {
+    "message": "Вы догнали эфир: отставание около {behind} с. Скорость 1x, новее пока ничего нет. Нажмите LIVE, чтобы перейти к эфиру."
+  },
+  "kick_bridge_on": {
+    "message": "Здесь запись Kick заканчивается. Framegen продолжает сегментами эфира."
+  },
+  "kick_edge_left": {
+    "message": "Скорость снова {rate}x"
+  },
+  "kick_bridge_status": {
+    "message": "Сегменты эфира: отставание {behind} с"
+  },
+  "kick_bridge_wait": {
+    "message": "Ожидание следующего сегмента Kick"
+  },
+  "kick_bridge_kick": {
+    "message": "Сам Kick остановился бы за {kick} с до эфира"
+  },
+  "kick_bridge_speed": {
+    "message": "Скорость {rate}x рядом с эфиром (вы выбрали {wanted}x)"
   },
   "factor_2": {
     "message": "2× от исходной"

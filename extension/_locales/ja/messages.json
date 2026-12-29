@@ -707,8 +707,29 @@
   "kick_live_end": {
     "message": "ライブより前に録画の終わりに達しました。{time} で開き直しました"
   },
-  "kick_edge": {
+  "kick_edge_minute": {
     "message": "ここが録画の最新部分です（ライブより約1分遅れ）。速度を 1x に戻しました。ライブに進むには LIVE をクリックしてください。"
+  },
+  "kick_edge": {
+    "message": "ライブに追いつきました（約{behind}秒遅れ）。これより新しい部分はまだないため、速度は1xです。ライブに進むには LIVE をクリックしてください。"
+  },
+  "kick_bridge_on": {
+    "message": "Kickの録画はここで終わりです。Framegenがライブのセグメントで再生を続けます。"
+  },
+  "kick_edge_left": {
+    "message": "速度を{rate}xに戻しました"
+  },
+  "kick_bridge_status": {
+    "message": "ライブのセグメント: {behind}秒遅れ"
+  },
+  "kick_bridge_wait": {
+    "message": "Kickの次のセグメントを待っています"
+  },
+  "kick_bridge_kick": {
+    "message": "Kickだけではライブの{kick}秒前で止まります"
+  },
+  "kick_bridge_speed": {
+    "message": "ライブ付近のため速度{rate}x（選択は{wanted}x）"
   },
   "factor_2": {
     "message": "元動画の2倍"
