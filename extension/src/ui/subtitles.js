@@ -7,6 +7,8 @@ const SITE_SUBTITLE_SELECTORS = [
   '.vds-captions', '.ytp-caption-window-container', '.player-timedtext',
 ].join(',');
 
+const PAGE_SCAN_MS = 1000;
+
 export class Subtitles {
   constructor() {
     this.layer = null;
@@ -16,6 +18,8 @@ export class Subtitles {
     this.trackListeners = new Map();
     this.domOverrides = new Map();
     this.domScanAt = 0;
+    this.siteCandidates = [];
+    this.pageScanAt = -Infinity;
     this.onTrackListChange = () => this.bindTracks();
   }
 
@@ -150,6 +154,26 @@ export class Subtitles {
     for (const [element, original] of this.domOverrides) restoreStyle(element, original);
     this.domOverrides.clear();
     this.domScanAt = 0;
+    this.siteCandidates = [];
+    this.pageScanAt = -Infinity;
+  }
+
+  // The elements that may be the site's captions. Searching a whole page for them takes milliseconds where a chat fills it (6 ms
+  // on kick.com, four times a second: 2.5% of a core, a third of all of Framegen's own code). So the page is searched once a
+  // second and what was found is looked at again in between, which sees a caption box get its text; only the player itself is
+  // searched every time, because players also add a new element for each line.
+  subtitleCandidates(video, videoRect, now) {
+    if (now - this.pageScanAt >= PAGE_SCAN_MS) {
+      this.pageScanAt = now;
+      this.siteCandidates = Array.from(document.querySelectorAll(SITE_SUBTITLE_SELECTORS));
+      return this.siteCandidates;
+    }
+    let player = video.parentElement;
+    for (let i = 0; i < 6 && player?.parentElement && player.parentElement !== document.body
+      && player.parentElement.offsetWidth <= videoRect.width * 1.2; i++) player = player.parentElement;
+    const found = new Set(this.siteCandidates.filter(element => element.isConnected));
+    for (const element of player?.querySelectorAll(SITE_SUBTITLE_SELECTORS) || []) found.add(element);
+    return found;
   }
 
   raiseSiteLayers(video, canvas) {
@@ -165,7 +189,7 @@ export class Subtitles {
       node = node.parentElement;
     }
     const active = new Set();
-    for (const candidate of document.querySelectorAll(SITE_SUBTITLE_SELECTORS)) {
+    for (const candidate of this.subtitleCandidates(video, videoRect, now)) {
       if (!(candidate instanceof HTMLElement) || candidate === canvas || candidate === this.layer
           || candidate.closest('.fc-controls-root, .fc-hud, .fc-watermark')) continue;
       const text = (candidate.innerText || candidate.textContent || '').trim();
