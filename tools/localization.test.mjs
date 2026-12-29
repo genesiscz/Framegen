@@ -52,6 +52,14 @@ test('each packaged locale has the English keys and preserves placeholders', () 
   }
 });
 
+test('the playback bar setting has the same text in the page and in the English catalog', () => {
+  // the page shows its own text until the catalog is there
+  for (const key of ['hover_controls', 'hover_hint']) {
+    const [, text] = read('options.html').match(new RegExp(`data-i18n="${key}">([^<]+)<`));
+    assert.equal(text, english[key].message);
+  }
+});
+
 test('settings changes switch catalogs, interpolate text and use English for a missing message', async context => {
   let storageChanged;
   globalThis.chrome = {

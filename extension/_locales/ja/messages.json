@@ -246,10 +246,10 @@
     "message": "映像の上に表示する項目を設定します。"
   },
   "hover_controls": {
-    "message": "マウスを重ねたときの操作表示"
+    "message": "Framegenの再生バー"
   },
   "hover_hint": {
-    "message": "動画にマウスを重ねるとFramegenの操作ボタンを表示します。"
+    "message": "再生、シーク、音量を操作するFramegen独自のバーです。映像がプレーヤーの操作ボタンを覆う場合に表示します。サイト側の操作ボタンがそのまま使える場合はオフにしてください。"
   },
   "fps_counter": {
     "message": "FPSカウンター"

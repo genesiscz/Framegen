@@ -246,10 +246,10 @@
     "message": "设置显示在视频上方的叠加内容。"
   },
   "hover_controls": {
-    "message": "悬停时显示控件"
+    "message": "Framegen 播放控制栏"
   },
   "hover_hint": {
-    "message": "鼠标指针移到视频上时显示 Framegen 控件。"
+    "message": "Framegen 自带的播放、进度和音量控制栏，在画面遮住播放器控件时显示。如果网站自身的控件仍可使用，请将其关闭。"
   },
   "fps_counter": {
     "message": "FPS 计数器"
