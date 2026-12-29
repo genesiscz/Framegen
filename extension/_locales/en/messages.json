@@ -772,5 +772,146 @@
   },
   "starting_kernels": {
     "message": "Framegen: preparing shaders {done}/{total}"
+  },
+  "streams_button": {
+    "message": "Small stream windows"
+  },
+  "streams_add": {
+    "message": "Add"
+  },
+  "streams_added": {
+    "message": "✓ Added"
+  },
+  "streams_placeholder": {
+    "message": "Channel name or link"
+  },
+  "streams_unknown": {
+    "message": "That is not a Kick or Twitch channel or past stream."
+  },
+  "streams_is_main": {
+    "message": "This stream is already the main one."
+  },
+  "streams_max": {
+    "message": "Four windows is the limit. Close one first."
+  },
+  "streams_empty": {
+    "message": "Point at a channel in the list on the left, or paste a name or a link here. Up to four."
+  },
+  "streams_missing": {
+    "message": "Not found"
+  },
+  "streams_offline": {
+    "message": "Offline"
+  },
+  "streams_restricted": {
+    "message": "Not available without an account"
+  },
+  "streams_failed": {
+    "message": "Could not load this stream"
+  },
+  "streams_twitch_only": {
+    "message": "Twitch lets its streams play on twitch.tv only."
+  },
+  "streams_watch_there": {
+    "message": "Watch both on Twitch"
+  },
+  "streams_step_find": {
+    "message": "Looking up {name} on {site}"
+  },
+  "streams_step_list": {
+    "message": "Asking {site} for the video address"
+  },
+  "streams_step_again": {
+    "message": "Try {n} of {of}"
+  },
+  "streams_step_playlist": {
+    "message": "Loading the {height}p playlist"
+  },
+  "streams_step_video": {
+    "message": "Loading the first seconds in {height}p"
+  },
+  "streams_step_picture": {
+    "message": "Starting the picture"
+  },
+  "streams_step_better": {
+    "message": "{from}p, loading {to}p"
+  },
+  "streams_step_wait": {
+    "message": "Waiting for more video"
+  },
+  "streams_step_restart": {
+    "message": "The stream stopped, starting it again"
+  },
+  "streams_tried": {
+    "message": "{n} tries: {why}"
+  },
+  "streams_no_access": {
+    "message": "The browser lets Framegen read only some sites. In the extension’s details, set Site access to “On all sites”."
+  },
+  "streams_no_access_there": {
+    "message": "Framegen may not run on {site} yet. In the extension’s details, set Site access to “On all sites”, then try again."
+  },
+  "streams_step_page": {
+    "message": "Opening the page of {name}"
+  },
+  "streams_retry": {
+    "message": "Try again"
+  },
+  "streams_close": {
+    "message": "Close"
+  },
+  "streams_sound_on": {
+    "message": "Turn sound on"
+  },
+  "streams_sound_off": {
+    "message": "Turn sound off"
+  },
+  "streams_make_main": {
+    "message": "Make {name} the main stream"
+  },
+  "streams_back": {
+    "message": "Back to {name}"
+  },
+  "streams_open": {
+    "message": "Open page"
+  },
+  "streams_fullscreen": {
+    "message": "Full screen"
+  },
+  "streams_volume": {
+    "message": "Volume"
+  },
+  "streams_seek": {
+    "message": "Position"
+  },
+  "streams_chat_write": {
+    "message": "Write"
+  },
+  "streams_chat_read": {
+    "message": "Quick chat"
+  },
+  "streams_chat_none": {
+    "message": "Past streams have no live chat."
+  },
+  "streams_chat_wait": {
+    "message": "Waiting for messages"
+  },
+  "streams_new_messages": {
+    "message": "New messages"
+  },
+  "streams_small_quality": {
+    "message": "Quality in small windows"
+  },
+  "streams_main_quality": {
+    "message": "Quality of the main stream"
+  },
+  "streams_best": {
+    "message": "Best"
+  },
+  "streams_full_chat": {
+    "message": "Open the site’s own chat after a switch"
+  },
+  "streams_numbers": {
+    "message": "Numbers"
   }
 }

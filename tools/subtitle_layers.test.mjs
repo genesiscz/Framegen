@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { paintsOverVideo } from '../extension/src/ui/subtitles.js';
+import { paintsOverVideo, Subtitles } from '../extension/src/ui/subtitles.js';
 
 const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
 const element = (rect, children = []) => ({
@@ -44,4 +44,15 @@ test('without a hit test only a layer about the size of the video is raised', ()
   assert.equal(paintsOverVideo(captions, captions.getBoundingClientRect(), video, videoBranch, videoRect), true);
   const content = element(box(240, 0, 1236, 2088));
   assert.equal(paintsOverVideo(content, box(296, 422, 132, 20), video, videoBranch, videoRect), false);
+});
+
+test('only subtitle tracks are drawn, not the timing data a stream carries as a track', () => {
+  const made = [];
+  globalThis.document = { createElement: () => ({ style: { setProperty() {} }, append() {} }) };
+  const subtitles = new Subtitles();
+  subtitles.cueRoot = { replaceChildren() { made.length = 0; }, append: box => made.push(box) };
+  const track = (kind, mode = 'hidden') => ({ kind, mode, activeCues: [{ text: kind }] });
+  subtitles.trackVideo = { textTracks: [track('metadata'), track('chapters'), track('subtitles'), track('captions'), track('subtitles', 'disabled')] };
+  subtitles.renderCues();
+  assert.deepEqual(made.map(box => box.textContent), ['subtitles', 'captions']);
 });
