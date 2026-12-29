@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { initLanguage, LANGUAGES, LANGUAGE_KEY, onLanguageChange } from '../extension/src/i18n.js';
+import { Notices } from '../extension/src/ui/notices.js';
 
 test('a fixed rate that generates nothing says so in the language of the interface', async () => {
   let storageChanged;
@@ -50,5 +51,18 @@ test('a fixed rate that generates nothing says so in the language of the interfa
   } finally {
     globalThis.fetch = fetchCatalog;
     delete globalThis.chrome;
+  }
+});
+
+test('the warning is never wider than the player', () => {
+  globalThis.document = { createElement: () => ({ style: {} }), body: { appendChild() {} } };
+  try {
+    const notices = new Notices();
+    const rect = { left: 100, top: 0, width: 850, bottom: 480 };
+    for (const now of [1000, 3000]) notices.warn('text', now, rect, true);
+    assert.equal(notices.warnEl.style.opacity, '1');
+    assert.equal(notices.warnEl.style.maxWidth, '834px');
+  } finally {
+    delete globalThis.document;
   }
 });

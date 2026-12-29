@@ -97,6 +97,7 @@ export class Notices {
         + 'background:rgba(60,16,16,.9); color:#ffb4a8;'
         + 'border:1px solid rgba(255,120,100,.35); border-radius:12px; padding:8px 14px;'
         + 'font:12px system-ui; box-shadow:0 4px 20px rgba(0,0,0,.4);'
+        + 'box-sizing:border-box; width:max-content; text-align:center;'
         + 'opacity:0; transform:translateY(-6px); transition:opacity .25s, transform .25s;';
       (this.hud.parentElement || document.body).appendChild(this.warnEl);
     }
@@ -109,6 +110,7 @@ export class Notices {
     }
     const show = this.warnSince && now - this.warnSince > 1500;
     if (show) {
+      this.warnEl.style.maxWidth = Math.max(120, rect.width - 16) + 'px';   // a long text wraps inside the player
       this.warnEl.style.left = (rect.left + rect.width / 2 - this.warnEl.offsetWidth / 2) + 'px';
       this.warnEl.style.top = (rect.top + 12) + 'px';
     }
