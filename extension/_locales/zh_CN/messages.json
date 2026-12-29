@@ -665,6 +665,12 @@
   "warning_fixed_gpu": {
     "message": "当前画质下 GPU 能维持 {actual} 倍帧率，设置值为 {requested} 倍。"
   },
+  "warning_fixed_none": {
+    "message": "没有生成任何帧：当前画质下，{factor} 倍帧率要求每个 {interval} ms 的帧使用 {need} ms 的 GPU 时间。请降低画质，或切换为自动模式"
+  },
+  "warning_fixed_none_upscale": {
+    "message": "没有生成任何帧：当前画质下，{factor} 倍帧率要求每个 {interval} ms 的帧使用 {need} ms 的 GPU 时间。请降低画质、关闭超分辨率，或切换为自动模式"
+  },
   "hud_fps_rate": {
     "message": "FG {fps}fps · {rate} · {mid}ms"
   },

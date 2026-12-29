@@ -665,6 +665,12 @@
   "warning_fixed_gpu": {
     "message": "The GPU sustains {actual}× at this quality, not {requested}×"
   },
+  "warning_fixed_none": {
+    "message": "No frames are generated: {factor}× needs {need} ms of GPU for each {interval} ms frame at this quality. Lower the quality or switch to Auto"
+  },
+  "warning_fixed_none_upscale": {
+    "message": "No frames are generated: {factor}× needs {need} ms of GPU for each {interval} ms frame at this quality. Lower the quality, turn Upscale off or switch to Auto"
+  },
   "hud_fps_rate": {
     "message": "FG {fps}fps · {rate} · {mid}ms"
   },

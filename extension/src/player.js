@@ -1071,7 +1071,10 @@ export class Player {
     const fixed = typeof c.factor === 'number';
     if (fixed && dropping) return t('warning_drops');
     const short = fixed && c.factor > 1 ? fixedRateShortfall(r) : null;
-    if (short) return `No frames are generated: ${c.factor}× needs ${short.need.toFixed(0)} ms of GPU for each ${short.interval.toFixed(0)} ms frame at this quality. Lower the quality${c.sr ? ', turn Upscale off' : ''} or switch to Auto`;
+    if (short) {
+      return t(c.sr ? 'warning_fixed_none_upscale' : 'warning_fixed_none',
+        { factor: c.factor, need: short.need.toFixed(0), interval: short.interval.toFixed(0) });
+    }
     const plan = r.plan;
     if (c.factor === 'auto' && plan?.state === 'no_two_x_gpu') return t('warning_auto_gpu');
     if (plan?.warning && !['measuring', 'factor'].includes(plan.state)

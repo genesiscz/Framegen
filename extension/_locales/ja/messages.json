@@ -665,6 +665,12 @@
   "warning_fixed_gpu": {
     "message": "この品質ではGPUが維持できるのは{actual}倍です（設定は{requested}倍）。"
   },
+  "warning_fixed_none": {
+    "message": "フレームが生成されていません。この生成品質で{factor}倍にするには、{interval} msのフレームごとに{need} msのGPU時間が必要です。生成品質を下げるか、自動に切り替えてください"
+  },
+  "warning_fixed_none_upscale": {
+    "message": "フレームが生成されていません。この生成品質で{factor}倍にするには、{interval} msのフレームごとに{need} msのGPU時間が必要です。生成品質を下げるか、アップスケールをオフにするか、自動に切り替えてください"
+  },
   "hud_fps_rate": {
     "message": "FG {fps}fps · {rate} · {mid}ms"
   },

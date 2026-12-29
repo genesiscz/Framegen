@@ -665,6 +665,12 @@
   "warning_fixed_gpu": {
     "message": "При этом качестве GPU поддерживает {actual}× из заданных {requested}×"
   },
+  "warning_fixed_none": {
+    "message": "Кадры не генерируются: при этом качестве {factor}× требует {need} мс работы GPU на каждый кадр длиной {interval} мс. Снизьте качество или включите режим «Авто»."
+  },
+  "warning_fixed_none_upscale": {
+    "message": "Кадры не генерируются: при этом качестве {factor}× требует {need} мс работы GPU на каждый кадр длиной {interval} мс. Снизьте качество, выключите масштабирование или включите режим «Авто»."
+  },
   "hud_fps_rate": {
     "message": "FG {fps} FPS · {rate} · {mid} мс"
   },
